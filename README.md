@@ -20,7 +20,7 @@ The studio builds **Kelir applications**: business apps such as a purchase requi
 
 ## What it produces
 
-1. **An application repository.** The main product: an app kept as files in git. The layout below is illustrative; the exact format waits on the [plan](projects/planning/01.%20Project%20Plan.md)'s open decision 2, the package format.
+1. **An application repository.** The main product: an app kept as files in git. An app is a PMS package ([ADR-0001](docs/architectures/adr/0001.%20A%20Studio%20App%20Is%20a%20PMS%20Package%2C%20and%20PMS%20Gains%20a%20Configuration-Only%20Shape.md)). The layout below is illustrative until Kelir's PMS amendment (plan K7) fixes the property names.
 
    ```text
    purchase-requisition/
@@ -50,7 +50,14 @@ The tools that make the outputs above:
 
 ## Documents
 
-- [Project Plan](projects/planning/01.%20Project%20Plan.md): scope, architecture, Kelir prerequisites, phases, acceptance criteria, risks and open decisions.
+- [Project Plan](projects/planning/01.%20Project%20Plan.md): scope, architecture, Kelir prerequisites, phases, acceptance criteria, risks and decisions (S-1 to S-5).
+- [Architecture decision records](docs/architectures/adr/):
+  - ADR-0001: a studio app is a PMS package.
+  - ADR-0002: the UI is a local web page the CLI serves.
+
+## Licence
+
+None yet. All rights reserved, matching Kelir; the two repos' licences will be decided together (plan S-1).
 
 ## Relationship to Kelir
 

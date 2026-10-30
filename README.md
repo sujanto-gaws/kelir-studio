@@ -2,7 +2,11 @@
 
 Developer tooling for building [Kelir](https://github.com/sujanto-gaws/kelir) applications as code. A Kelir application becomes a git repository. Its forms, workflows, document types, lists and menus are files that you author visually or as text, validate offline, diff, review, and apply to any Kelir instance and tenant.
 
-**Status:** planning. Nothing is built yet.
+**Status:** Phase 0, charter. The repository builds an empty `kelir` that prints its version; no command does anything yet.
+
+```text
+cargo run --package kelir-cli -- --version
+```
 
 ## What you build with it
 
@@ -54,6 +58,13 @@ The tools that make the outputs above:
 - [Architecture decision records](docs/architectures/adr/):
   - ADR-0001: a studio app is a PMS package.
   - ADR-0002: the UI is a local web page the CLI serves.
+  - ADR-0003: the core is written in Rust.
+  - ADR-0004: Kelir owns the `kelir-schema` crate, and the studio pins a tag.
+  - ADR-0005: files name definitions by key, and the CLI resolves UUIDs.
+  - ADR-0006: Kelir owns the builders package, and the studio uses the same version.
+  - ADR-0007: `apply` writes only drafts, and `publish` makes every live change.
+  - ADR-0008: the CLI works only with Kelir 1.x.
+  - ADR-0009: the UI uses Kelir's frontend stack.
 
 ## Licence
 

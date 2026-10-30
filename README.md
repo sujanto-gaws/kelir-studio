@@ -2,7 +2,7 @@
 
 Developer tooling for building [Kelir](https://github.com/sujanto-gaws/kelir) applications as code. A Kelir application becomes a git repository. Its forms, workflows, document types, lists and menus are files that you author visually or as text, validate offline, diff, review, and apply to any Kelir instance and tenant.
 
-**Status:** Phase 0, charter. The repository builds an empty `kelir` that prints its version; no command does anything yet.
+**Status:** Phase 0, charter, with the v1 specifications written. The repository builds an empty `kelir` that prints its version; no command does anything yet.
 
 ```text
 cargo run --package kelir-cli -- --version
@@ -24,15 +24,15 @@ The studio builds **Kelir applications**: business apps such as a purchase requi
 
 ## What it produces
 
-1. **An application repository.** The main product: an app kept as files in git. An app is a PMS package ([ADR-0001](docs/architectures/adr/0001.%20A%20Studio%20App%20Is%20a%20PMS%20Package%2C%20and%20PMS%20Gains%20a%20Configuration-Only%20Shape.md)). The layout below is illustrative until Kelir's PMS amendment (plan K7) fixes the property names.
+1. **An application repository.** The main product: an app kept as files in git. An app is a PMS package ([ADR-0001](docs/architectures/adr/0001.%20A%20Studio%20App%20Is%20a%20PMS%20Package%2C%20and%20PMS%20Gains%20a%20Configuration-Only%20Shape.md)). The layout is specified by [KARF](docs/schema/Application%20Repository%20Format.md) §2; definition files are named by their Kelir key (snake_case), the app by its kebab-case `pluginId`. Manifest property names are final once Kelir's PMS amendment (plan K7) lands.
 
    ```text
    purchase-requisition/
    ├── plugin.json                      ← manifest: name, version, Kelir ≥ 1.0, checksums
-   ├── forms/purchase-requisition.json
-   ├── workflows/pr-approval.json
-   ├── document-types/purchase-requisition.json
-   ├── lists/my-requisitions.json
+   ├── forms/purchase_requisition.json
+   ├── workflows/pr_approval.json
+   ├── document-types/pr.json
+   ├── lists/my_requisitions.json
    └── menus/procurement.json
    ```
 
@@ -55,6 +55,14 @@ The tools that make the outputs above:
 ## Documents
 
 - [Project Plan](projects/planning/01.%20Project%20Plan.md): scope, architecture, Kelir prerequisites, phases, acceptance criteria, risks and decisions (S-1 to S-5).
+- [Concept](docs/concepts/01.%20Concept.md): the idea, the people it serves, the core concepts (application, definition, key, target, plan, apply, publish, drift), journeys and principles.
+- [Architecture](docs/architectures/01.%20Kelir%20Studio%20Architecture.md): context, containers, components, run-time views, Kelir interface, security, decisions S-6 to S-12 and Kelir prerequisites K8 to K12.
+- [Software Requirements Specification](docs/requirements/srs.md): numbered FR/NFR requirements by area, v1 acceptance and traceability.
+- Design:
+  - [System Design Document](docs/design/01.%20System%20Design%20Document.md): domain model, canonical JSON, normalisation, the Kelir route map, planner decision table, plan file, executor, auth, packages, error catalogue, tests.
+  - [CLI Specification](docs/design/02.%20CLI%20Specification.md): every command, flag, exit code, JSON output and the CI action.
+  - [Studio UI and Local Server](docs/design/03.%20Studio%20UI%20and%20Local%20Server.md): server security, local API, UI screens, hosting Kelir's builders.
+- [Kelir Application Repository Format (KARF)](docs/schema/Application%20Repository%20Format.md): the file format standard: layout, manifest, one file per definition, canonical form, environments, packages.
 - [Architecture decision records](docs/architectures/adr/):
   - ADR-0001: a studio app is a PMS package.
   - ADR-0002: the UI is a local web page the CLI serves.

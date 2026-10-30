@@ -1,0 +1,19 @@
+# Rust
+target/
+**/*.rs.bk
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Env
+# Real env files never; the *.example templates always.
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Logs
+*.log

@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/kelir-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+# No licence, matching Kelir (plan S-1), so nothing here may reach a registry.
+publish = false

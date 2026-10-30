@@ -1,0 +1,20 @@
+# Normalize everything to LF in the repository, and check out LF in the working
+# tree regardless of platform, as Kelir does.
+* text=auto eol=lf
+
+# Windows-only scripts must keep CRLF to run under cmd.exe / PowerShell.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# Binary assets: never converted, never diffed as text.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.pdf   binary
+*.woff  binary
+*.woff2 binary
+*.zip   binary
+*.wasm  binary

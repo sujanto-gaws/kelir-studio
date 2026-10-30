@@ -35,7 +35,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD** and **MAY** are used as in RFC 
 - **R-1** The app root is the directory containing `plugin.json`.
 - **R-2** Definition files live only in the five folders above, one level deep. Any other `.json` file under them is an error (`KS-WSP-003`).
 - **R-3** A definition file's name is its key, lower-cased, followed by `.json`. Kelir keys of all five kinds are case-sensitive strings of at most 64 characters; KARF restricts them to `^[a-z0-9][a-z0-9_.-]{0,63}$` once lower-cased so that names are safe on every file system. A key Kelir accepts but KARF cannot name is refused at `pull` with `KS-PULL-004`.
-- **R-4** Two keys of one kind that differ only by case cannot coexist in one app (`KS-WSP-005`). `typeCode` is the one key Kelir stores upper-case (DTDS §2); its file name is lower-case and the file content keeps Kelir's case.
+- **R-4** Two keys of one kind that differ only by case cannot coexist in one app (`KS-WSP-005`). This is a KARF rule, not Kelir's: Kelir stores every key exactly as sent (trimmed), and DTDS's upper-casing of `typeCode` is not implemented. A file name is the key lower-cased; the file content keeps the key's case exactly.
 - **R-5** The folder `.kelir/` is reserved for local, uncommitted tool data (caches). It MUST NOT hold anything a command needs to be correct.
 
 A repository MAY hold several apps (FR-WSP-008), each in its own folder with its own `plugin.json`, and one shared `kelir.envs.json` at the repository root.
@@ -152,7 +152,7 @@ Each table lists every property a file may hold. "Kelir field" is the create-req
 |---|---|---|---|
 | `formKey` | string ≤ 64 | `formKey` | REQUIRED; immutable; equals the file name (R-3) |
 | `title` | string | `title` | REQUIRED |
-| `definition` | object | `definition` | REQUIRED. A JFSS 2.0.1 document; ≤ 1 MiB canonical |
+| `definition` | object | `definition` | REQUIRED. A JFSS 2.0.1 document; ≤ 1 MiB canonical (stricter than Kelir, which measures compact JSON) |
 
 - **R-16** `definition.formId` MUST equal `formKey` (`KS-VAL-101`). Kelir does not check this yet (K12); KARF does, so the JFSS `formId` and the Kelir key never diverge.
 - **R-17** `entityId` is not a KARF property. A remote form with a non-null `entityId` cannot be pulled in v1 (`KS-PULL-009`, Kelir K11).
@@ -185,12 +185,12 @@ Each table lists every property a file may hold. "Kelir field" is the create-req
 |---|---|---|---|
 | `workflowKey` | string ≤ 64 | `workflowKey` | REQUIRED; immutable; JWSS pattern `^[a-z][a-z0-9_]*$` |
 | `name` | string | `name` | REQUIRED |
-| `description` | string | `description` | OPTIONAL. Kelir cannot clear it once set (its update treats `null` as absent); removing it from the file is reported by `plan` as `blocked: cannot clear description` |
+| `description` | string | `description` | OPTIONAL. Kelir cannot clear it with `null` (its update treats `null` as absent) and a new revision inherits it; removing it from the file is therefore sent as `""`, which Kelir stores |
 | `definition` | object | `definition` | REQUIRED. A JWSS 1.0.0 document; ≤ 1 MiB canonical |
 
 - **R-18** `definition.workflowKey` MUST equal `workflowKey` (`KS-VAL-102`).
 - **R-19** Role references stay as JWSS writes them (`roleCode`, or the `ROLE:<code>` shorthand); they are tenant data, checked by `plan` (`ROLE_NOT_LIVE` is Kelir's own publish check).
-- **R-20** `userId` assignments are tenant-specific. `validate` warns on each (`KS-VAL-120`); `plan` blocks one whose user does not exist on the target.
+- **R-20** `userId` assignments are tenant-specific. `validate` warns on each (`KS-VAL-120`); `plan` blocks one whose user does not exist on the target (`GET /identity/users/{id}`, needs `identity:user:read`; without that grant the check is skipped with a warning).
 
 ### 5.3 Document type — `document-types/<typeCode>.json`
 
@@ -198,29 +198,29 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 
 | Property | Type | Kelir field | Rule |
 |---|---|---|---|
-| `typeCode` | string ≤ 64 | `typeCode` | REQUIRED; immutable; case as Kelir stores it |
+| `typeCode` | string ≤ 64 | `typeCode` | REQUIRED; immutable; case exactly as sent to Kelir |
 | `name` | string | `name` | REQUIRED |
-| `description` | string | `description` | OPTIONAL |
-| `category` | string | `category` | OPTIONAL |
-| **`formKey`** | string | `formId` | OPTIONAL. Resolved at publish to the latest `PUBLISHED` revision of that form |
-| **`listKey`** | string | `listId` | OPTIONAL |
+| `description` ⁿ | string | `description` | OPTIONAL |
+| `category` ⁿ | string | `category` | OPTIONAL |
+| **`formKey`** ⁿ | string | `formId` | OPTIONAL. Resolved at publish to the latest `PUBLISHED` revision of that form |
+| **`listKey`** ⁿ | string | `listId` | OPTIONAL. Kelir checks only that the list exists, not its status |
 | `defaultSecurityLevel` | enum | `defaultSecurityLevel` | OPTIONAL. `PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, `RESTRICTED` |
-| `targetEntityType` | string | `targetEntityType` | OPTIONAL |
+| `targetEntityType` ⁿ | enum | `targetEntityType` | OPTIONAL. `PARTY` or `FACILITY`; Kelir refuses anything else (`ENTITY_NOT_GOVERNABLE`) |
 | `status` | enum | `status` | OPTIONAL. `DRAFT`, `ACTIVE`, `DEPRECATED`; Kelir's default is `ACTIVE`, and R-15 writes it |
 | `workflows` | array | `workflows` | REQUIRED (may be `[]`). Order preserved |
 | `workflows[].`**`workflowKey`** | string | `workflowDefinitionId` | REQUIRED. Resolved at publish to the latest `ACTIVE` revision |
-| `workflows[].conditionExpression` ⁿ | any | `conditionExpression` | OPTIONAL. Absent means the default (fallback) binding |
+| `workflows[].conditionExpression` | string | `conditionExpression` | OPTIONAL. Absent means an unconditional binding. See R-23: current Kelir stores but never evaluates it |
 | `workflows[].priority` | integer | `priority` | REQUIRED (Kelir default 1) |
-| `workflows[].validFrom`, `validTo` | date-time | same | OPTIONAL. RFC 3339 |
-| `numberingRule` | object | `PUT …/numbering-rule` | OPTIONAL; absent means no rule (the sub-resource is deleted at publish) |
+| `workflows[].validFrom`, `validTo` | date | same | OPTIONAL. `YYYY-MM-DD` |
+| `numberingRule` | object | `PUT …/numbering-rule` | OPTIONAL; absent means no rule (a remote rule is deleted at publish; Kelir answers 404 for a type with none) |
 | `numberingRule.ruleTemplate` | string | `ruleTemplate` | REQUIRED in the object |
 | `numberingRule.sequenceScope` | enum | `sequenceScope` | REQUIRED. DTDS §3 values |
-| `numberingRule.sequencePadding` | integer | `sequencePadding` | OPTIONAL |
-| `numberingRule.gapPolicy` | string | `gapPolicy` | OPTIONAL |
+| `numberingRule.sequencePadding` | integer 1–20 | `sequencePadding` | REQUIRED by R-15 (Kelir returns it; default 6) |
+| `numberingRule.gapPolicy` | enum | `gapPolicy` | REQUIRED by R-15. `GAPLESS` or `ALLOW_GAPS` |
 
 - **R-21** `retentionPolicyId` is not a KARF property; a remote document type that sets it cannot be pulled in v1 (`KS-PULL-009`, K11).
-- **R-22** `numberingRule.nextSequence` MUST NOT appear: it is the tenant's running counter, and writing it would reset document numbers (`KS-WSP-009`).
-- **R-23** Exactly one binding MUST have no `conditionExpression` (DTDS fallback rule; `KS-VAL-130`).
+- **R-22** `numberingRule.nextSequence` MUST NOT appear: it is the tenant's running counter, not configuration, and it differs per tenant (`KS-WSP-009`). Kelir keeps counters in a separate table, so omitting it resets nothing; the server-owned `id`, `documentTypeId`, `sequenceKey` and `isActive` are likewise never written.
+- **R-23** Exactly one binding MUST have no `conditionExpression`, and it MUST have the lowest `priority` number of all bindings (`KS-VAL-130`). Current Kelir does not evaluate conditions: at submit it takes the single highest-priority active binding, and if that binding has a condition it starts no workflow and only logs a warning. `validate` therefore also warns on every `conditionExpression` (`KS-VAL-131`) until Kelir routes by condition; DTDS's condition-based selection is not yet implemented.
 
 ```json
 {
@@ -230,6 +230,7 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
   "listKey": "my_requisitions",
   "name": "Purchase Requisition",
   "numberingRule": {
+    "gapPolicy": "GAPLESS",
     "ruleTemplate": "PR-{year}-{sequence}",
     "sequencePadding": 4,
     "sequenceScope": "YEAR"
@@ -237,8 +238,7 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
   "status": "ACTIVE",
   "typeCode": "PR",
   "workflows": [
-    { "conditionExpression": { ">": [{ "var": "formData.total" }, 50000000] }, "priority": 1, "workflowKey": "pr_approval_director" },
-    { "priority": 2, "workflowKey": "pr_approval" }
+    { "priority": 1, "workflowKey": "pr_approval" }
   ]
 }
 ```
@@ -271,7 +271,7 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 | `sortOrder` | integer | `sortOrder` | REQUIRED by R-15 (default 0) |
 | `isEnabled` | boolean | `isEnabled` | REQUIRED by R-15 (default `true`) |
 
-- **R-26** Parent references MUST NOT form a cycle and MUST NOT be deeper than 32 (Kelir's own limits; `KS-VAL-150`).
+- **R-26** Parent references MUST NOT form a cycle, and a menu MUST NOT have more than 32 ancestors (`KS-VAL-150`). Kelir refuses a cycle, and re-parenting past 32 ancestors (`MENU_TREE_TOO_DEEP`), only on update; KARF applies both always.
 - **R-27** A `routePath` of the form `/lists/<listKey>` SHOULD name a workspace list or an external list (`KS-VAL-151`, warning).
 
 ## 6. Environments (`kelir.envs.json`)
@@ -336,7 +336,8 @@ R-31 and R-32 are proposed into PMS 1.1.0 with K7, because PMS 1.0.0 leaves both
 | `KS-PULL-009` | R-17, R-21, R-24 | Remote definition sets a reference with no portable key |
 | `KS-VAL-101` / `102` | R-16 / R-18 | Body key differs from the definition key |
 | `KS-VAL-120` | R-20 | Tenant-specific user assignment |
-| `KS-VAL-130` | R-23 | Not exactly one fallback workflow binding |
+| `KS-VAL-130` | R-23 | Not exactly one unconditional binding, or it is not the lowest priority number |
+| `KS-VAL-131` | R-23 | A binding condition that current Kelir will not evaluate (warning) |
 | `KS-VAL-140` | R-25 | List column or filter the renderer will not accept |
 | `KS-VAL-150` / `151` | R-26 / R-27 | Menu cycle or depth; menu route names an unknown list |
 

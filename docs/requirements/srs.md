@@ -1,6 +1,6 @@
 # Kelir Studio Software Requirements Specification
 
-**Status:** Draft · **Last updated:** 2026-10-30
+**Status:** Draft · **Last updated:** 2026-12-11
 
 ## Document Control
 
@@ -66,7 +66,7 @@ From Kelir SRS §2.2, the studio serves **Developer** and **Plugin Developer**. 
 
 ### 2.4 Assumptions
 
-1. Kelir prerequisites K1–K7 are delivered in the first sprint after Kelir `v1.0.0` (Kelir D-123).
+1. Kelir prerequisites K1–K7 are delivered in the ~~first sprint after Kelir `v1.0.0`~~ *(2026-12-11: after Kelir's Sprint 27 bug campaign, by Kelir's D-161 D; [plan §4.3](../../projects/planning/01.%20Project%20Plan.md#43-sequencing-in-kelir).)* (Kelir D-123).
 2. Every definition kind in scope has a stable, immutable, tenant-unique key: `formKey`, `workflowKey`, `typeCode`, `listKey`, `menuKey` (confirmed in Kelir 0.9).
 3. The account the studio uses has the RAD, workflow-definition and document-type grants on its tenant.
 

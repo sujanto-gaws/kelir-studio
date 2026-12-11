@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/kelir-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# The toolchain Phase 0 was verified on.
+rust-version = "1.92"
+# No licence, matching Kelir (plan S-1), so nothing here may reach a registry.
+publish = false

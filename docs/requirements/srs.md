@@ -114,7 +114,7 @@ Each table has the phase that delivers the requirement (plan §5).
 | FR-ENV-005 | Non-interactive use shall take a token from `KELIR_TOKEN_<ENV>` (upper-cased, `-` → `_`), else `KELIR_TOKEN`, else `--token-stdin` (requires K2). Until K2, it shall log in with `KELIR_USERNAME` and `KELIR_PASSWORD` once per process. No secret shall ever be accepted as a flag value. | Must | 4 |
 | FR-ENV-009 | Token refresh shall be serialised per tenant and host across processes with an OS file lock, re-reading the stored refresh token after taking the lock, because Kelir revokes every session of a user whose rotated refresh token is replayed. | Must | 1 |
 | FR-ENV-010 | Login shall send the environment's tenant as `tenantCode` when `GET /deployment` reports a multi-tenant instance. | Must | 1 |
-| FR-ENV-006 | Before any other call to a target, the studio shall read Kelir's version and refuse versions below 1.0.0 or outside the manifest's `kelirVersion` range, with exit code 7. | Must | 1 |
+| FR-ENV-006 | Before any other call to a target, the studio shall read Kelir's version and refuse versions below 1.0.0, at or above 2.0.0, or outside the manifest's `kelirVersion` range, with exit code 7. | Must | 1 |
 | FR-ENV-007 | `kelir whoami --env <name>` shall print the user, tenant, Kelir version and the grants relevant to the studio. | Should | 1 |
 | FR-ENV-008 | An environment marked `protected: true` shall require interactive confirmation (typing its name) for `apply`, `publish` and `deprecate`, unless `--auto-approve` is given. | Must | 2 |
 

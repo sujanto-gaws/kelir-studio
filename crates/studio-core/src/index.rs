@@ -107,7 +107,7 @@ impl RemoteIndex {
         }
         let mut by_id = HashMap::new();
         for (r, rows) in by_ref.iter_mut() {
-            rows.sort_by(|a, b| b.revision.cmp(&a.revision));
+            rows.sort_by_key(|row| std::cmp::Reverse(row.revision));
             for (i, row) in rows.iter().enumerate() {
                 by_id.insert(row.id.clone(), (row.kind, i, r.clone()));
             }

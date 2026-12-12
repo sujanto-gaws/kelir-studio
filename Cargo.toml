@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/kelir-cli"]
-resolver = "2"
+members = ["crates/kelir-cli", "crates/kelir-stub", "crates/studio-core"]
+resolver = "3"
 
 [workspace.package]
 version = "0.0.0"

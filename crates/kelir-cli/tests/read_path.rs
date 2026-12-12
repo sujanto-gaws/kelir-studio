@@ -562,3 +562,221 @@ fn fmt_check_names_what_fmt_rewrites() {
     ]);
     assert_eq!(out.status.code(), Some(0), "fmt changed bytes, not content");
 }
+
+/// The fixture, plus a second document type sharing PR's form and workflow,
+/// a list and a menu no document type brings, and a form with only a draft.
+fn tenant_for_backup() -> State {
+    let mut s = State::fixture();
+    s.document_types.push(json!({
+        "id": "t-2", "typeCode": "PO_LOCAL", "name": "Local purchase order", "description": null,
+        "category": "PROCUREMENT", "formId": "f-4", "listId": null, "defaultSecurityLevel": "INTERNAL",
+        "retentionPolicyId": null, "targetEntityType": null, "status": "ACTIVE",
+        "workflows": [ { "workflowDefinitionId": "w-1", "conditionExpression": null, "priority": 1,
+                         "validFrom": null, "validTo": null } ],
+        "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"
+    }));
+    let mut archive = s.lists[0].clone();
+    archive["id"] = json!("l-2");
+    archive["listKey"] = json!("archive");
+    archive["title"] = json!("Archive");
+    s.lists.push(archive);
+    let mut menu = s.menus[2].clone();
+    menu["id"] = json!("m-3");
+    menu["menuKey"] = json!("archive_menu");
+    menu["routePath"] = json!("/lists/archive");
+    s.menus.push(menu);
+    let mut draft = s.forms[2].clone();
+    draft["id"] = json!("f-9");
+    draft["formKey"] = json!("draft_only");
+    draft["revision"] = json!(1);
+    draft["definition"]["formId"] = json!("draft_only");
+    s.forms.push(draft);
+    s
+}
+
+#[test]
+fn pull_all_backs_up_a_folder_per_document_type_and_unassigned() {
+    let w = World::new(tenant_for_backup());
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("backup");
+    let out_arg = out.to_str().unwrap();
+
+    let run = w.run(&["pull", "--env", "dev", "--all", "--out", out_arg]);
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    let stdout = text(&run.stdout);
+    assert!(
+        stdout.starts_with("backed up 3 folders from dev (Kelir 1.0.2, tenant ACME) into "),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\n  po-local/    3 definitions, 3 new\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\n  pr/          6 definitions, 6 new\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\n  unassigned/  2 definitions, 2 new\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "note: unassigned/form/draft_only has no live revision on dev (newest r1 DRAFT)"
+        ),
+        "{stdout}"
+    );
+
+    // A shared form is in both folders, and each folder is an app of its own.
+    assert_eq!(
+        fs::read(out.join("pr/forms/purchase_requisition.json")).unwrap(),
+        fs::read(out.join("po-local/forms/purchase_requisition.json")).unwrap()
+    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(out.join("unassigned/plugin.json")).unwrap()).unwrap();
+    assert_eq!(manifest["pluginId"], "unassigned");
+    assert_eq!(
+        manifest["definitions"],
+        json!({ "lists": ["archive"], "menus": ["archive_menu"] })
+    );
+    assert_eq!(
+        manifest["externals"],
+        json!([{ "key": "procurement", "kind": "menu" }])
+    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(out.join("po-local/plugin.json")).unwrap()).unwrap();
+    assert_eq!(manifest["name"], "Local purchase order");
+    assert_eq!(manifest["category"], "DOCUMENT_TYPE");
+    for folder in ["pr", "po-local", "unassigned"] {
+        let root = out.join(folder);
+        let run = kelir(&root, &["validate", "--strict"], false);
+        assert_eq!(
+            run.status.code(),
+            Some(0),
+            "{folder}: {}",
+            text(&run.stdout)
+        );
+    }
+
+    // A second run writes nothing.
+    let run = w.run(&["pull", "--env", "dev", "--all", "--out", out_arg]);
+    assert_eq!(run.status.code(), Some(0));
+    let stdout = text(&run.stdout);
+    assert!(
+        stdout.contains("\n  pr/          6 definitions\n"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains(" new") && !stdout.contains(" changed"),
+        "{stdout}"
+    );
+
+    // A document type removed from the tenant leaves its folder, until --prune.
+    w.stub
+        .state
+        .lock()
+        .unwrap()
+        .document_types
+        .retain(|t| t["id"] != "t-2");
+    let run = w.run(&["pull", "--env", "dev", "--all", "--out", out_arg]);
+    assert_eq!(run.status.code(), Some(0));
+    assert!(
+        text(&run.stdout)
+            .contains("  po-local/    its document type is gone; kept (--prune removes it)"),
+        "{}",
+        text(&run.stdout)
+    );
+    assert!(out.join("po-local/plugin.json").exists());
+    let run = w.run(&["pull", "--env", "dev", "--all", "--out", out_arg, "--prune"]);
+    assert_eq!(run.status.code(), Some(0));
+    assert!(!out.join("po-local").exists());
+    assert!(out.join("pr/plugin.json").exists());
+}
+
+#[test]
+fn pull_all_reports_refusals_and_backs_up_the_rest() {
+    let mut state = tenant_for_backup();
+    // PO_LOCAL's list, and so the whole folder, is refused; so is a list in unassigned/.
+    state.document_types[1]["listId"] = json!("l-3");
+    let mut bound = state.lists[0].clone();
+    bound["id"] = json!("l-3");
+    bound["listKey"] = json!("bound_to_entity");
+    bound["entityId"] = json!("e-1");
+    state.lists.push(bound);
+    state.lists[1]["entityId"] = json!("e-2");
+    let w = World::new(state);
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("backup");
+
+    let run = w.run(&[
+        "pull",
+        "--env",
+        "dev",
+        "--all",
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(run.status.code(), Some(2));
+    let stdout = text(&run.stdout);
+    assert!(
+        stdout.contains("\n  po-local/    refused; nothing written\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\n  pr/          6 definitions, 6 new\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("\n  unassigned/  1 definition, 1 new, 1 refused\n"),
+        "{stdout}"
+    );
+    let stderr = text(&run.stderr);
+    assert!(stderr.contains("error[KS-PULL-009]"), "{stderr}");
+    assert!(
+        stderr.contains(" in po-local/lists/bound_to_entity.json"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(" in unassigned/lists/archive.json"),
+        "{stderr}"
+    );
+    assert!(!out.join("po-local").exists());
+    assert!(out.join("unassigned/menus/archive_menu.json").exists());
+    assert!(!out.join("unassigned/lists/archive.json").exists());
+}
+
+#[test]
+fn pull_all_needs_out_and_takes_no_selector() {
+    let w = World::new(State::fixture());
+    let run = w.run(&["pull", "--env", "dev", "--all"]);
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run.stderr));
+    let run = w.run(&[
+        "pull", "--env", "dev", "--all", "--out", "x", "--only", "form/a",
+    ]);
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run.stderr));
+    assert!(!w.app.path().join("x").exists());
+}
+
+#[test]
+fn pull_all_dry_run_writes_nothing() {
+    let w = World::new(tenant_for_backup());
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("backup");
+    let run = w.run(&[
+        "pull",
+        "--env",
+        "dev",
+        "--all",
+        "--out",
+        out.to_str().unwrap(),
+        "--dry-run",
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+    let stdout = text(&run.stdout);
+    assert!(stdout.starts_with("would back up 3 folders"), "{stdout}");
+    assert!(
+        stdout.contains("\n  pr/          6 definitions, 6 new\n"),
+        "{stdout}"
+    );
+    assert!(!out.exists());
+}

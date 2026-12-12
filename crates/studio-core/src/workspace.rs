@@ -56,6 +56,18 @@ impl App {
         Ok(app)
     }
 
+    /// A new app at `root` that exists only in memory until something is
+    /// written: `save_manifest` creates `plugin.json`.
+    pub fn create(root: &Path, opts: &InitOptions) -> Result<App> {
+        let Value::Object(manifest) = skeleton_manifest(opts)? else {
+            unreachable!("the skeleton is an object")
+        };
+        Ok(App {
+            root: root.to_path_buf(),
+            manifest,
+        })
+    }
+
     pub fn plugin_id(&self) -> Result<&str> {
         self.manifest
             .get("pluginId")
@@ -369,8 +381,8 @@ pub struct InitOptions {
     pub force: bool,
 }
 
-/// Creates the KARF skeleton in `dir` (KARF §2), with an empty `definitions`.
-pub fn init(dir: &Path, opts: &InitOptions) -> Result<()> {
+/// `plugin.json` for a new app, with an empty `definitions`.
+fn skeleton_manifest(opts: &InitOptions) -> Result<Value> {
     let id = &opts.plugin_id;
     let id_ok = id.len() <= 60
         && id.starts_with(|c: char| c.is_ascii_lowercase())
@@ -394,6 +406,21 @@ pub fn init(dir: &Path, opts: &InitOptions) -> Result<()> {
             ),
         ));
     }
+    Ok(json!({
+        "category": opts.category,
+        "definitions": {},
+        "kelirVersion": ">=1.0.0 <2.0.0",
+        "manifestVersion": "1.1.0",
+        "name": opts.name.clone().unwrap_or_else(|| id.clone()),
+        "pluginId": id,
+        "publisher": opts.publisher.clone().unwrap_or_else(|| "unknown".into()),
+        "version": "0.1.0",
+    }))
+}
+
+/// Creates the KARF skeleton in `dir` (KARF §2), with an empty `definitions`.
+pub fn init(dir: &Path, opts: &InitOptions) -> Result<()> {
+    let manifest = skeleton_manifest(opts)?;
     if dir.exists() {
         let mut entries = fs::read_dir(dir).map_err(|e| io_error(dir, e))?;
         if entries.next().is_some() && !opts.force {
@@ -417,16 +444,6 @@ pub fn init(dir: &Path, opts: &InitOptions) -> Result<()> {
             false,
         )?;
     }
-    let manifest = json!({
-        "category": opts.category,
-        "definitions": {},
-        "kelirVersion": ">=1.0.0 <2.0.0",
-        "manifestVersion": "1.1.0",
-        "name": opts.name.clone().unwrap_or_else(|| id.clone()),
-        "pluginId": id,
-        "publisher": opts.publisher.clone().unwrap_or_else(|| "unknown".into()),
-        "version": "0.1.0",
-    });
     write_if_changed(
         &dir.join(MANIFEST),
         &canonical::to_bytes(None, &manifest),

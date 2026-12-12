@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use studio_core::auth::{AuthSource, Sessions};
+use studio_core::backup::{self, BackupOptions, FolderOutcome};
 use studio_core::envs::{self, Environment};
 use studio_core::index::RemoteIndex;
 use studio_core::model::DefRef;
@@ -114,6 +115,12 @@ enum Command {
         /// Adopt a document type with its form, list, workflows and menus
         #[arg(long, value_name = "TYPE_CODE")]
         from_document_type: Option<String>,
+        /// Back up the whole tenant into --out: a folder per document type, plus unassigned/
+        #[arg(long, requires = "out", conflicts_with_all = ["only", "from_document_type"])]
+        all: bool,
+        /// Where --all writes; created if missing, updated in place if not
+        #[arg(long, value_name = "DIR", requires = "all")]
+        out: Option<PathBuf>,
         /// Take the newest revision of any status, not the newest live one
         #[arg(long)]
         include_drafts: bool,
@@ -155,7 +162,15 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    // CLI Specification §3: a usage error exits 1 (clap's own default is 2,
+    // which is `validate`'s "invalid"); --help and --version exit 0.
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            return ExitCode::from(if e.use_stderr() { 1 } else { 0 });
+        }
+    };
     let format = cli.format;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -245,11 +260,27 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::Logout => logout(&cli).await,
         Command::Whoami => whoami(&cli).await,
         Command::Pull {
+            all: true,
+            out: Some(out),
+            include_drafts,
+            prune,
+            dry_run,
+            ..
+        } => {
+            let opts = BackupOptions {
+                include_drafts: *include_drafts,
+                prune: *prune,
+                dry_run: *dry_run,
+            };
+            backup_command(&cli, out, &opts).await
+        }
+        Command::Pull {
             only,
             from_document_type,
             include_drafts,
             prune,
             dry_run,
+            ..
         } => {
             let scope = match (from_document_type, only.is_empty()) {
                 (Some(code), _) => Scope::FromDocumentType(code.clone()),
@@ -261,6 +292,7 @@ async fn run(cli: Cli) -> Result<u8> {
                 include_drafts: *include_drafts,
                 prune: *prune,
                 dry_run: *dry_run,
+                skip_refused: false,
             };
             pull_command(&cli, &opts).await
         }
@@ -755,4 +787,139 @@ fn fmt_command(cli: &Cli, check: bool, paths: &[PathBuf]) -> Result<u8> {
         }
     }
     Ok(if failed { 2 } else { 0 })
+}
+
+/// `kelir pull --all --out <dir>` (FR-PULL-008).
+async fn backup_command(cli: &Cli, out: &Path, opts: &BackupOptions) -> Result<u8> {
+    let app = find_app(cli)?;
+    let (target, _) = authenticated(cli, app.as_ref()).await?;
+    let index = RemoteIndex::load(&target.client).await?;
+    let report = backup::backup(out, &target.client, &index, opts).await?;
+    let code = if report.failed() { 2 } else { 0 };
+
+    if cli.format == Format::Json {
+        let folders: Vec<Value> = report
+            .folders
+            .iter()
+            .map(|f| {
+                let mut v = json!({ "folder": f.name, "documentType": f.document_type });
+                match &f.outcome {
+                    FolderOutcome::Pulled(r) => {
+                        let defs: Vec<Value> = r
+                            .defs
+                            .iter()
+                            .map(|d| {
+                                json!({ "kind": d.r.kind.name(), "key": d.r.key, "path": d.r.path(),
+                                        "outcome": d.outcome.name(), "remote": d.label })
+                            })
+                            .collect();
+                        let refused: Vec<Value> = r.refused.iter().map(KsError::to_json).collect();
+                        v["state"] = json!("pulled");
+                        v["definitions"] = json!(defs);
+                        v["notes"] = json!(r.notes);
+                        v["refused"] = json!(refused);
+                        v["manifestChanged"] = json!(r.manifest != WriteOutcome::Unchanged);
+                    }
+                    FolderOutcome::Failed(e) => {
+                        v["state"] = json!("failed");
+                        v["error"] = e.to_json();
+                    }
+                    FolderOutcome::Stale { pruned } => {
+                        v["state"] = json!(if *pruned { "pruned" } else { "stale" });
+                    }
+                }
+                v
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({ "schema": "kelir-studio/backup-report@1", "env": target.env.name,
+                    "tenant": target.env.tenant, "kelirVersion": target.version.version.to_string(),
+                    "out": out.display().to_string(), "dryRun": opts.dry_run,
+                    "ok": !report.failed(), "folders": folders })
+        );
+        return Ok(code);
+    }
+
+    let mut errors = Vec::new();
+    let mut notes = Vec::new();
+    let mut lines = Vec::new();
+    let width = report
+        .folders
+        .iter()
+        .map(|f| f.name.len() + 1)
+        .max()
+        .unwrap_or(0);
+    let mut backed_up = 0;
+    for f in &report.folders {
+        let folder = format!("{}/", f.name);
+        let summary = match &f.outcome {
+            FolderOutcome::Pulled(r) => {
+                backed_up += 1;
+                let count = |o: Outcome| r.defs.iter().filter(|d| d.outcome == o).count();
+                let n = r.fetched();
+                let mut parts = vec![format!("{n} definition{}", if n == 1 { "" } else { "s" })];
+                for (o, word) in [
+                    (Outcome::Created, "new"),
+                    (Outcome::Changed, "changed"),
+                    (Outcome::Pruned, "pruned"),
+                    (Outcome::Refused, "refused"),
+                ] {
+                    let n = count(o);
+                    if n > 0 {
+                        parts.push(format!("{n} {word}"));
+                    }
+                }
+                notes.extend(r.notes.iter().map(|n| format!("{folder}{n}")));
+                for e in &r.refused {
+                    let file = e.file.as_deref().unwrap_or("");
+                    errors.push(e.clone().with_file(format!("{folder}{file}")));
+                }
+                parts.join(", ")
+            }
+            FolderOutcome::Failed(e) => {
+                let file = e
+                    .file
+                    .as_deref()
+                    .map(|p| format!("{folder}{p}"))
+                    .unwrap_or_else(|| folder.clone());
+                errors.push(e.clone().with_file(file));
+                "refused; nothing written".to_string()
+            }
+            FolderOutcome::Stale { pruned: true } => {
+                "its document type is gone; removed".to_string()
+            }
+            FolderOutcome::Stale { pruned: false } => {
+                "its document type is gone; kept (--prune removes it)".to_string()
+            }
+        };
+        lines.push(format!("  {folder:width$}  {summary}"));
+    }
+    if !cli.quiet || code != 0 {
+        let verb = if opts.dry_run {
+            "would back up"
+        } else {
+            "backed up"
+        };
+        println!(
+            "{verb} {backed_up} folder{} from {} (Kelir {}{}) into {}",
+            if backed_up == 1 { "" } else { "s" },
+            target.env.name,
+            target.version.version,
+            tenant_label(&target.env),
+            out.display()
+        );
+        for line in lines {
+            println!("{}", line.trim_end());
+        }
+        if !cli.quiet {
+            for note in notes {
+                println!("note: {note}");
+            }
+        }
+    }
+    for e in &errors {
+        report_error(e, Format::Text);
+    }
+    Ok(code)
 }

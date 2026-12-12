@@ -2,6 +2,7 @@
 //! `login`, `logout`, `whoami`, `pull` and `diff` (plan S-15). `validate`
 //! waits for K1.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,6 +17,7 @@ use studio_core::pull::{self, Outcome, PullOptions, Scope};
 use studio_core::read::{self, DiffState};
 use studio_core::remote::{Client, KelirVersion};
 use studio_core::secret::Secret;
+use studio_core::validate::{self as validation, Severity};
 use studio_core::workspace::{self, App, InitOptions, WriteOutcome};
 use studio_core::{KsError, Result};
 
@@ -121,6 +123,22 @@ enum Command {
         /// Print what would change and write nothing
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Check the app offline: layout, manifest, KARF properties and references
+    Validate {
+        /// Make warnings fail too
+        #[arg(long)]
+        strict: bool,
+        /// Report only these files
+        paths: Vec<PathBuf>,
+    },
+    /// Rewrite files in canonical form (KARF §4)
+    Fmt {
+        /// Change nothing; exit 2 listing the files that would change
+        #[arg(long)]
+        check: bool,
+        /// Only these files
+        paths: Vec<PathBuf>,
     },
     /// Compare each definition's file with the tenant
     Diff {
@@ -251,6 +269,8 @@ async fn run(cli: Cli) -> Result<u8> {
             unified,
             exit_code,
         } => diff_command(&cli, only, *unified, *exit_code).await,
+        Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
+        Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),
     }
 }
 
@@ -621,4 +641,118 @@ async fn diff_command(cli: &Cli, only: &[String], unified: bool, exit_code: bool
         }
     }
     Ok(if exit_code && changed { 10 } else { 0 })
+}
+
+/// The app root without reading its manifest, so a broken one can be reported.
+fn app_root(cli: &Cli) -> Result<PathBuf> {
+    let start = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    workspace::find_root(&start)
+}
+
+/// `<path>…` as paths relative to the app root, `/`-separated.
+fn relative_paths(root: &Path, paths: &[PathBuf]) -> Result<Option<BTreeSet<String>>> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut out = BTreeSet::new();
+    for p in paths {
+        let abs = p
+            .canonicalize()
+            .map_err(|e| KsError::new("KS-USAGE-008", format!("{}: {e}", p.display())))?;
+        let rel = abs.strip_prefix(root).map_err(|_| {
+            KsError::new(
+                "KS-USAGE-008",
+                format!("{} is outside the app at {}", p.display(), root.display()),
+            )
+        })?;
+        let rel: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        out.insert(rel.join("/"));
+    }
+    Ok(Some(out))
+}
+
+/// `kelir validate` (FR-VAL-001..006): offline, no credentials.
+fn validate_command(cli: &Cli, strict: bool, paths: &[PathBuf]) -> Result<u8> {
+    let root = app_root(cli)?;
+    let mut report = validation::validate(&root);
+    if let Some(only) = relative_paths(&root, paths)? {
+        report.retain_files(&only);
+    }
+    let (errors, warnings) = (
+        report.count(Severity::Error),
+        report.count(Severity::Warning),
+    );
+    let ok = report.ok(strict);
+    match cli.format {
+        Format::Json => println!(
+            "{}",
+            json!({ "schema": "kelir-studio/validate@1", "ok": ok, "violations": report.violations,
+                    "counts": { "error": errors, "warning": warnings },
+                    "deferred": validation::DEFERRED })
+        ),
+        Format::Text if cli.quiet && ok => {}
+        Format::Text => {
+            for v in &report.violations {
+                let at = if v.pointer.is_empty() {
+                    String::new()
+                } else {
+                    format!("#{}", v.pointer)
+                };
+                let severity = match v.severity {
+                    Severity::Error => "error",
+                    Severity::Warning => "warning",
+                };
+                println!("{severity}[{}]: {}{at}: {}", v.code, v.file, v.message);
+            }
+            let plural =
+                |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+            println!(
+                "{}: {} checked, {}, {}",
+                if ok { "ok" } else { "failed" },
+                plural(report.files, "definition"),
+                plural(errors, "error"),
+                plural(warnings, "warning"),
+            );
+            println!(
+                "not checked until Kelir's kelir-schema (K1): JFSS, JWSS and DTDS rules, and PMS 1.1.0"
+            );
+        }
+    }
+    Ok(if ok { 0 } else { 2 })
+}
+
+/// `kelir fmt` (FR-WSP-005).
+fn fmt_command(cli: &Cli, check: bool, paths: &[PathBuf]) -> Result<u8> {
+    let root = app_root(cli)?;
+    let only = relative_paths(&root, paths)?;
+    let report = workspace::fmt(&root, check, only.as_ref())?;
+    let failed = !report.errors.is_empty() || (check && !report.changed.is_empty());
+    match cli.format {
+        Format::Json => {
+            let errors: Vec<Value> = report.errors.iter().map(|e| e.to_json()).collect();
+            println!(
+                "{}",
+                json!({ "schema": "kelir-studio/fmt@1", "check": check, "changed": report.changed,
+                        "errors": errors })
+            );
+        }
+        Format::Text => {
+            for e in &report.errors {
+                report_error(e, Format::Text);
+            }
+            if !cli.quiet || failed {
+                let verb = if check { "would rewrite" } else { "rewrote" };
+                for file in &report.changed {
+                    println!("{verb} {file}");
+                }
+                if report.changed.is_empty() && report.errors.is_empty() && !cli.quiet {
+                    println!("every file is in canonical form");
+                }
+            }
+        }
+    }
+    Ok(if failed { 2 } else { 0 })
 }

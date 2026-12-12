@@ -30,8 +30,10 @@ impl World {
         assert!(out.status.success(), "init: {}", text(&out.stderr));
         fs::write(
             app.path().join("kelir.envs.json"),
-            json!({ "environments": { "dev": { "baseUrl": stub.url, "tenant": "ACME" } }, "version": 1 })
-                .to_string(),
+            studio_core::canonical::to_bytes(
+                None,
+                &json!({ "environments": { "dev": { "baseUrl": stub.url, "tenant": "ACME" } }, "version": 1 }),
+            ),
         )
         .unwrap();
         World { stub, app }
@@ -370,7 +372,7 @@ fn a_reference_with_no_portable_key_refuses_the_whole_pull() {
         "{stderr}"
     );
     assert!(
-        !w.app.path().join("document-types").exists(),
+        !w.app.path().join("document-types/pr.json").exists(),
         "nothing was written"
     );
     assert_eq!(w.json_file("plugin.json")["definitions"], json!({}));
@@ -439,4 +441,124 @@ fn whoami_names_the_user_target_and_read_grants() {
     assert!(stdout.contains("user andi (via KELIR_TOKEN)"), "{stdout}");
     assert!(stdout.contains("rad:form:read"), "{stdout}");
     assert!(!stdout.contains("missing"), "{stdout}");
+}
+
+#[test]
+fn a_pulled_app_validates_offline() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    // No token and no reachable Kelir: validate needs neither (FR-VAL-001).
+    fs::remove_file(w.app.path().join("kelir.envs.json")).unwrap();
+    let out = kelir(w.app.path(), &["validate"], false);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.starts_with("ok: 6 definitions checked, 0 errors, 0 warnings\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not checked until Kelir's kelir-schema (K1)"),
+        "{stdout}"
+    );
+
+    let out = kelir(w.app.path(), &["validate", "--format", "json"], false);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["schema"], "kelir-studio/validate@1");
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["counts"], json!({ "error": 0, "warning": 0 }));
+    assert_eq!(report["deferred"][0], "jfss");
+}
+
+#[test]
+fn validate_reports_errors_with_exit_2_and_strict_fails_warnings() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let form = w.app.path().join("forms/purchase_requisition.json");
+    let edited = w.file("forms/purchase_requisition.json").replace(
+        "\"formId\": \"purchase_requisition\"",
+        "\"formId\": \"other\"",
+    );
+    fs::write(&form, edited).unwrap();
+    let out = w.run(&["validate"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("error[KS-VAL-101]: forms/purchase_requisition.json#/definition/formId: "),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("failed: 6 definitions checked, 1 error, 0 warnings"),
+        "{stdout}"
+    );
+
+    // A path filter reports only that file.
+    let out = w.run(&["validate", "lists/my_requisitions.json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+
+    // A warning passes, and fails under --strict.
+    fs::write(
+        &form,
+        w.file("forms/purchase_requisition.json").replace(
+            "\"formId\": \"other\"",
+            "\"formId\": \"purchase_requisition\"",
+        ),
+    )
+    .unwrap();
+    let menu = w.app.path().join("menus/procurement_my_requisitions.json");
+    fs::write(
+        &menu,
+        w.file("menus/procurement_my_requisitions.json")
+            .replace("/lists/my_requisitions", "/lists/elsewhere"),
+    )
+    .unwrap();
+    assert_eq!(w.run(&["validate"]).status.code(), Some(0));
+    let out = w.run(&["validate", "--strict"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stdout).contains("warning[KS-VAL-151]"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn fmt_check_names_what_fmt_rewrites() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let list = w.app.path().join("lists/my_requisitions.json");
+    let compact: Value = serde_json::from_str(&w.file("lists/my_requisitions.json")).unwrap();
+    fs::write(&list, compact.to_string()).unwrap();
+
+    let out = w.run(&["validate"]);
+    assert!(
+        text(&out.stdout).contains("warning[KS-WSP-006]: lists/my_requisitions.json"),
+        "{}",
+        text(&out.stdout)
+    );
+    let out = w.run(&["fmt", "--check"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        text(&out.stdout),
+        "would rewrite lists/my_requisitions.json\n"
+    );
+    let out = w.run(&["fmt"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out.stdout), "rewrote lists/my_requisitions.json\n");
+    let out = w.run(&["fmt", "--check"]);
+    assert_eq!(out.status.code(), Some(0));
+    let out = w.run(&[
+        "diff",
+        "--env",
+        "dev",
+        "--exit-code",
+        "--only",
+        "list/my_requisitions",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "fmt changed bytes, not content");
 }

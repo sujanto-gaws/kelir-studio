@@ -31,17 +31,7 @@ pub struct App {
 impl App {
     /// KARF R-1: the nearest directory at or above `start` holding `plugin.json`.
     pub fn find(start: &Path) -> Result<App> {
-        let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
-        for dir in start.ancestors() {
-            if dir.join(MANIFEST).is_file() {
-                return App::open(dir);
-            }
-        }
-        Err(KsError::new(
-            "KS-USAGE-002",
-            format!("no `{MANIFEST}` at or above {}", start.display()),
-        )
-        .with_hint("run this inside an app, pass --root, or create one with `kelir init`"))
+        App::open(&find_root(start)?)
     }
 
     pub fn open(root: &Path) -> Result<App> {
@@ -257,6 +247,24 @@ fn malformed(pointer: &str, why: &str) -> KsError {
         .with_pointer(pointer)
 }
 
+/// KARF R-1 without reading the manifest: the nearest directory at or above
+/// `start` holding `plugin.json`. `validate` uses it so that a broken
+/// manifest is reported rather than refused.
+pub fn find_root(start: &Path) -> Result<PathBuf> {
+    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    start
+        .ancestors()
+        .find(|dir| dir.join(MANIFEST).is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            KsError::new(
+                "KS-USAGE-002",
+                format!("no `{MANIFEST}` at or above {}", start.display()),
+            )
+            .with_hint("run this inside an app, pass --root, or create one with `kelir init`")
+        })
+}
+
 fn write_if_changed(path: &Path, bytes: &[u8], dry_run: bool) -> Result<WriteOutcome> {
     let outcome = match fs::read(path) {
         Ok(existing) if existing == bytes => return Ok(WriteOutcome::Unchanged),
@@ -265,12 +273,87 @@ fn write_if_changed(path: &Path, bytes: &[u8], dry_run: bool) -> Result<WriteOut
         Err(e) => return Err(io_error(path, e)),
     };
     if !dry_run {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
-        }
-        fs::write(path, bytes).map_err(|e| io_error(path, e))?;
+        write_atomically(path, bytes)?;
     }
     Ok(outcome)
+}
+
+/// FR-WSP-004: a temporary file beside the target, then a rename, so a reader
+/// never sees half a file.
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    fs::write(&temp, bytes).map_err(|e| io_error(&temp, e))?;
+    fs::rename(&temp, path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        io_error(path, e)
+    })
+}
+
+/// What `kelir fmt` found (FR-WSP-005).
+#[derive(Debug, Default)]
+pub struct FmtReport {
+    /// Files that were, or under `--check` would be, rewritten.
+    pub changed: Vec<String>,
+    /// Files that could not be read as JSON, left alone.
+    pub errors: Vec<KsError>,
+}
+
+/// Rewrites the manifest, the app's environments file and every definition
+/// file in canonical form (KARF §4). `only`, when given, limits it to those
+/// paths, relative to the root with `/` separators.
+pub fn fmt(root: &Path, check: bool, only: Option<&BTreeSet<String>>) -> Result<FmtReport> {
+    let mut files: Vec<(String, Option<Kind>)> = vec![(MANIFEST.into(), None)];
+    if root.join(crate::envs::ENVS_FILE).is_file() {
+        files.push((crate::envs::ENVS_FILE.into(), None));
+    }
+    for kind in Kind::ALL {
+        let Ok(entries) = fs::read_dir(root.join(kind.folder())) else {
+            continue;
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".json"))
+            .collect();
+        names.sort();
+        files.extend(
+            names
+                .into_iter()
+                .map(|n| (format!("{}/{n}", kind.folder()), Some(kind))),
+        );
+    }
+    let mut report = FmtReport::default();
+    for (rel, kind) in files {
+        if only.is_some_and(|only| !only.contains(&rel)) {
+            continue;
+        }
+        let path = root.join(&rel);
+        let bytes = fs::read(&path).map_err(|e| io_error(&path, e))?;
+        let value: Value = match serde_json::from_slice(&bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                report
+                    .errors
+                    .push(KsError::new("KS-WSP-010", format!("not JSON: {e}")).with_file(rel));
+                continue;
+            }
+        };
+        let canonical = canonical::to_bytes(kind, &value);
+        if canonical != bytes {
+            if !check {
+                write_atomically(&path, &canonical)?;
+            }
+            report.changed.push(rel);
+        }
+    }
+    Ok(report)
 }
 
 fn io_error(path: &Path, e: std::io::Error) -> KsError {
@@ -320,7 +403,20 @@ pub fn init(dir: &Path, opts: &InitOptions) -> Result<()> {
             );
         }
     }
-    fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+    for kind in Kind::ALL {
+        let folder = dir.join(kind.folder());
+        fs::create_dir_all(&folder).map_err(|e| io_error(&folder, e))?;
+    }
+    // A shared file above, in a repository of several apps, is left to serve.
+    let abs = dir.canonicalize().map_err(|e| io_error(dir, e))?;
+    if crate::envs::find(&abs).is_none() {
+        let envs = json!({ "environments": {}, "version": 1 });
+        write_if_changed(
+            &dir.join(crate::envs::ENVS_FILE),
+            &canonical::to_bytes(None, &envs),
+            false,
+        )?;
+    }
     let manifest = json!({
         "category": opts.category,
         "definitions": {},
@@ -447,6 +543,58 @@ mod tests {
         );
         let text = fs::read_to_string(app.root.join(MANIFEST)).unwrap();
         assert!(text.contains("\"documentTypes\": [\n      \"PR\"\n    ],\n    \"menus\": [\n      \"a\",\n      \"b\"\n    ]"));
+    }
+
+    #[test]
+    fn init_makes_a_folder_per_kind_and_an_empty_environments_file() {
+        let (dir, _) = app();
+        for kind in Kind::ALL {
+            assert!(dir.path().join(kind.folder()).is_dir(), "{}", kind.folder());
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("kelir.envs.json")).unwrap(),
+            "{\n  \"environments\": {},\n  \"version\": 1\n}\n"
+        );
+    }
+
+    #[test]
+    fn init_leaves_a_shared_environments_file_to_serve() {
+        let repo = tempfile::tempdir().unwrap();
+        fs::write(repo.path().join("kelir.envs.json"), "{}").unwrap();
+        let opts = InitOptions {
+            plugin_id: "demo".into(),
+            name: None,
+            publisher: None,
+            category: "FEATURE".into(),
+            force: false,
+        };
+        init(&repo.path().join("apps").join("demo"), &opts).unwrap();
+        assert!(!repo.path().join("apps/demo/kelir.envs.json").exists());
+    }
+
+    #[test]
+    fn fmt_rewrites_what_is_not_canonical_and_check_writes_nothing() {
+        let (dir, _) = app();
+        let messy = r#"{"title": "T", "listKey": "l", "columns": [], "filters": []}"#;
+        fs::write(dir.path().join("lists/l.json"), messy).unwrap();
+        fs::write(dir.path().join("forms/broken.json"), "{").unwrap();
+
+        let report = fmt(dir.path(), true, None).unwrap();
+        assert_eq!(report.changed, vec!["lists/l.json".to_string()]);
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].file.as_deref(), Some("forms/broken.json"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("lists/l.json")).unwrap(),
+            messy
+        );
+
+        let report = fmt(dir.path(), false, None).unwrap();
+        assert_eq!(report.changed, vec!["lists/l.json".to_string()]);
+        let text = fs::read_to_string(dir.path().join("lists/l.json")).unwrap();
+        assert!(text.starts_with("{\n  \"columns\": [],\n"));
+        assert!(fmt(dir.path(), true, None).unwrap().changed.is_empty());
+        let leftovers: Vec<_> = fs::read_dir(dir.path().join("lists")).unwrap().collect();
+        assert_eq!(leftovers.len(), 1, "no temporary file is left behind");
     }
 
     #[test]

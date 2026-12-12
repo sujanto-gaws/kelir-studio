@@ -2,7 +2,7 @@
 
 Developer tooling for building [Kelir](https://github.com/sujanto-gaws/kelir) applications as code. A Kelir application becomes a git repository. Its forms, workflows, document types, lists and menus are files that you author visually or as text, validate offline, diff, review, and apply to any Kelir instance and tenant.
 
-**Status:** Phase 1, the read path, started 2026-12-13 with its API half (plan S-15): `kelir init`, `login`, `logout`, `whoami`, `pull` and `diff` work against Kelir 1.x. `validate` waits for Kelir's shared `kelir-schema` crate (plan K1).
+**Status:** Phase 1, the read path, started 2026-12-13 with its API half (plan S-15): `kelir init`, `login`, `logout`, `whoami`, `pull` and `diff` work against Kelir 1.x. `validate` and `fmt` work offline; `validate` checks the app's layout, manifest, properties and references, and Kelir's own JFSS, JWSS and DTDS rules join it when Kelir ships its shared `kelir-schema` crate (plan K1).
 
 ```text
 cargo run --package kelir-cli -- --help
@@ -16,6 +16,8 @@ kelir init --id purchase-requisition --publisher "GAWS IT"
 kelir login --env dev
 kelir pull --env dev --from-document-type PR
 kelir diff --env dev
+kelir validate
+kelir fmt --check
 ```
 
 ## What you build with it

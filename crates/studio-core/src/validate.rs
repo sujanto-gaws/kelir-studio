@@ -1,0 +1,1571 @@
+//! `kelir validate`: System Design §12, the steps the studio owns.
+//!
+//! Step 1 (each file: JSON, KARF §5's property allow-list, canonical form),
+//! step 3 (the workspace: manifest and files agree, references resolve, menu
+//! cycles, binding rules, soft references) and step 4 (the report) run here,
+//! offline (FR-VAL-001). Step 2, Kelir's own JFSS, JWSS, DTDS and PMS rules,
+//! comes from the shared `kelir-schema` crate, which Kelir has not built yet
+//! (K1); until it lands those checks are reported as deferred, never
+//! re-implemented here (ADR-0004).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use semver::Version;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::canonical;
+use crate::model::{DefRef, Kind, is_portable_key};
+use crate::range::Range;
+use crate::workspace::MANIFEST;
+
+/// What validation cannot check yet: Kelir's rules until K1, and the tenant
+/// checks `plan` makes.
+pub const DEFERRED: [&str; 6] = [
+    "jfss",
+    "jwss",
+    "dtds",
+    "pms-1.1.0",
+    "role liveness",
+    "lookup data",
+];
+
+/// KARF §5's bound on a JFSS or JWSS body, in canonical bytes.
+const MAX_BODY: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// FR-VAL-005: a code, a severity, a file and a JSON Pointer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Violation {
+    pub code: &'static str,
+    pub severity: Severity,
+    pub file: String,
+    pub pointer: String,
+    /// Kelir's own rule code, for violations from `kelir-schema` (none until K1).
+    #[serde(rename = "kelirCode", skip_serializing_if = "Option::is_none")]
+    pub kelir_code: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub violations: Vec<Violation>,
+    /// Definition files read.
+    pub files: usize,
+}
+
+impl Report {
+    pub fn count(&self, severity: Severity) -> usize {
+        self.violations
+            .iter()
+            .filter(|v| v.severity == severity)
+            .count()
+    }
+
+    /// FR-VAL-006: warnings fail only under `--strict`.
+    pub fn ok(&self, strict: bool) -> bool {
+        self.count(Severity::Error) == 0 && (!strict || self.count(Severity::Warning) == 0)
+    }
+
+    /// Keeps only violations in these files (`kelir validate <path>…`).
+    pub fn retain_files(&mut self, files: &BTreeSet<String>) {
+        self.violations.retain(|v| files.contains(&v.file));
+    }
+
+    fn error(&mut self, code: &'static str, file: &str, pointer: &str, message: String) {
+        self.push(code, Severity::Error, file, pointer, message);
+    }
+
+    fn warn(&mut self, code: &'static str, file: &str, pointer: &str, message: String) {
+        self.push(code, Severity::Warning, file, pointer, message);
+    }
+
+    fn push(
+        &mut self,
+        code: &'static str,
+        severity: Severity,
+        file: &str,
+        pointer: &str,
+        message: String,
+    ) {
+        self.violations.push(Violation {
+            code,
+            severity,
+            file: file.to_string(),
+            pointer: pointer.to_string(),
+            kelir_code: None,
+            message,
+        });
+    }
+}
+
+/// One definition file as read.
+struct Loaded {
+    r: DefRef,
+    path: String,
+    body: Map<String, Value>,
+}
+
+/// Validates the app at `root`. It never fails: everything wrong is a violation.
+pub fn validate(root: &Path) -> Report {
+    let mut report = Report::default();
+    let Some(manifest) = read_json(root, MANIFEST, None, &mut report) else {
+        sort(&mut report);
+        return report;
+    };
+    let (owned, externals) = check_manifest(&manifest, &mut report);
+    let loaded = load_files(root, &mut report);
+    report.files = loaded.len();
+    check_manifest_matches_files(&owned, &loaded, &mut report);
+
+    let known: BTreeSet<DefRef> = owned
+        .iter()
+        .cloned()
+        .chain(externals.iter().cloned())
+        .chain(loaded.iter().map(|l| l.r.clone()))
+        .collect();
+    let menus: BTreeMap<String, (String, Option<String>)> = loaded
+        .iter()
+        .filter(|l| l.r.kind == Kind::Menu)
+        .map(|l| {
+            let parent = l
+                .body
+                .get("parentMenuKey")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (l.r.key.clone(), (l.path.clone(), parent))
+        })
+        .collect();
+    for l in &loaded {
+        check_definition(l, &known, &mut report);
+    }
+    check_menu_tree(&menus, &mut report);
+    sort(&mut report);
+    report
+}
+
+/// Step 4: by file, then pointer.
+fn sort(report: &mut Report) {
+    report
+        .violations
+        .sort_by(|a, b| (&a.file, &a.pointer, a.code).cmp(&(&b.file, &b.pointer, b.code)));
+}
+
+/// A file as a JSON object, with KS-WSP-010 when it is not one, and KS-WSP-006
+/// when it is not in canonical form.
+fn read_json(
+    root: &Path,
+    rel: &str,
+    kind: Option<Kind>,
+    report: &mut Report,
+) -> Option<Map<String, Value>> {
+    let bytes = match fs::read(root.join(rel)) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            report.error("KS-WSP-010", rel, "", format!("cannot read: {e}"));
+            return None;
+        }
+    };
+    let value: Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            report.error("KS-WSP-010", rel, "", format!("not JSON: {e}"));
+            return None;
+        }
+    };
+    if canonical::to_bytes(kind, &value) != bytes {
+        report.warn(
+            "KS-WSP-006",
+            rel,
+            "",
+            "not in canonical form (KARF §4); run `kelir fmt`".into(),
+        );
+    }
+    match value {
+        Value::Object(map) => Some(map),
+        _ => {
+            report.error("KS-WSP-010", rel, "", "must hold a JSON object".into());
+            None
+        }
+    }
+}
+
+/// KARF §3.1, without PMS 1.1.0 itself, which is K7's and K1's.
+fn check_manifest(
+    m: &Map<String, Value>,
+    report: &mut Report,
+) -> (BTreeSet<DefRef>, BTreeSet<DefRef>) {
+    const KNOWN: [&str; 21] = [
+        "$schema",
+        "manifestVersion",
+        "pluginId",
+        "name",
+        "version",
+        "publisher",
+        "description",
+        "category",
+        "kelirVersion",
+        "definitions",
+        "externals",
+        "dependencies",
+        "entrypoints",
+        "checksum",
+        "signature",
+        "permissions",
+        "extensionPoints",
+        "hooks",
+        "events",
+        "settingsSchema",
+        "migrations",
+    ];
+    let f = MANIFEST;
+    for name in m.keys() {
+        if !KNOWN.contains(&name.as_str()) {
+            report.warn(
+                "KS-WSP-009",
+                f,
+                &pointer(&[name]),
+                format!("`{name}` is not a KARF manifest property"),
+            );
+        }
+    }
+    let string = |report: &mut Report, name: &str| -> Option<String> {
+        match m.get(name) {
+            None => {
+                report.error(
+                    "KS-WSP-013",
+                    f,
+                    &pointer(&[name]),
+                    format!("`{name}` is required"),
+                );
+                None
+            }
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+            Some(_) => {
+                report.error(
+                    "KS-WSP-014",
+                    f,
+                    &pointer(&[name]),
+                    format!("`{name}` must be a non-empty string"),
+                );
+                None
+            }
+        }
+    };
+    if let Some(v) = string(report, "manifestVersion")
+        && v != "1.1.0"
+    {
+        report.error(
+            "KS-WSP-014",
+            f,
+            "/manifestVersion",
+            format!("`manifestVersion` is `{v}`; KARF 1.0 writes \"1.1.0\""),
+        );
+    }
+    if let Some(id) = string(report, "pluginId") {
+        let ok = id.len() <= 60
+            && id.starts_with(|c: char| c.is_ascii_lowercase())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !ok {
+            report.error(
+                "KS-WSP-014",
+                f,
+                "/pluginId",
+                format!("`{id}` is not a plugin id: ^[a-z][a-z0-9-]*$, at most 60"),
+            );
+        }
+    }
+    string(report, "name");
+    string(report, "publisher");
+    string(report, "category");
+    if let Some(v) = string(report, "version")
+        && Version::parse(&v).is_err()
+    {
+        report.error(
+            "KS-WSP-014",
+            f,
+            "/version",
+            format!("`{v}` is not a SemVer 2.0.0 version"),
+        );
+    }
+    if let Some(range) = string(report, "kelirVersion")
+        && let Err(e) = Range::parse(&range)
+    {
+        report.error("KS-WSP-011", f, "/kelirVersion", e.message.clone());
+    }
+    for name in ["entrypoints", "checksum", "signature"] {
+        if m.contains_key(name) {
+            report.error(
+                "KS-WSP-014",
+                f,
+                &pointer(&[name]),
+                format!("`{name}` must be absent in a v1 working tree"),
+            );
+        }
+    }
+    for name in [
+        "permissions",
+        "extensionPoints",
+        "hooks",
+        "events",
+        "settingsSchema",
+        "migrations",
+    ] {
+        let empty = match m.get(name) {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(a)) => a.is_empty(),
+            Some(Value::Object(o)) => o.is_empty(),
+            Some(_) => false,
+        };
+        if !empty {
+            report.error(
+                "KS-WSP-014",
+                f,
+                &pointer(&[name]),
+                format!("`{name}` must be absent or empty in v1"),
+            );
+        }
+    }
+
+    let mut owned = BTreeSet::new();
+    match m.get("definitions") {
+        None => report.error(
+            "KS-WSP-013",
+            f,
+            "/definitions",
+            "`definitions` is required".into(),
+        ),
+        Some(Value::Object(defs)) => {
+            for (field, keys) in defs {
+                let here = pointer(&["definitions", field]);
+                let Some(kind) = Kind::ALL.into_iter().find(|k| k.manifest_field() == field) else {
+                    report.error(
+                        "KS-WSP-012",
+                        f,
+                        &here,
+                        format!("`{field}` is not a definition kind"),
+                    );
+                    continue;
+                };
+                let Value::Array(keys) = keys else {
+                    report.error(
+                        "KS-WSP-012",
+                        f,
+                        &here,
+                        format!("`{field}` must be an array of keys"),
+                    );
+                    continue;
+                };
+                let mut previous: Option<&str> = None;
+                let mut lowered = BTreeSet::new();
+                for (i, key) in keys.iter().enumerate() {
+                    let at = format!("{here}/{i}");
+                    let Some(key) = key.as_str() else {
+                        report.error("KS-WSP-012", f, &at, "a key must be a string".into());
+                        continue;
+                    };
+                    if let Some(prev) = previous
+                        && key <= prev
+                    {
+                        let why = if key == prev {
+                            "is listed twice"
+                        } else {
+                            "is out of byte order"
+                        };
+                        report.error("KS-WSP-008", f, &at, format!("`{key}` {why} (KARF R-6)"));
+                    }
+                    if !lowered.insert(key.to_lowercase()) && previous != Some(key) {
+                        report.error(
+                            "KS-WSP-005",
+                            f,
+                            &at,
+                            format!(
+                                "`{key}` differs from another {kind} key only by case (KARF R-4)"
+                            ),
+                        );
+                    }
+                    previous = Some(key);
+                    owned.insert(DefRef::new(kind, key));
+                }
+            }
+        }
+        Some(_) => report.error(
+            "KS-WSP-012",
+            f,
+            "/definitions",
+            "`definitions` must be an object".into(),
+        ),
+    }
+
+    let mut externals = BTreeSet::new();
+    match m.get("externals") {
+        None => {}
+        Some(Value::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                let at = format!("/externals/{i}");
+                let kind = item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .and_then(Kind::from_name);
+                let key = item.get("key").and_then(Value::as_str);
+                match (kind, key) {
+                    (Some(kind), Some(key)) => {
+                        let r = DefRef::new(kind, key);
+                        if owned.contains(&r) {
+                            report.error("KS-WSP-012", f, &at, format!("{r} is both owned and external"));
+                        }
+                        externals.insert(r);
+                    }
+                    _ => report.error(
+                        "KS-WSP-012",
+                        f,
+                        &at,
+                        "an external needs a `kind` (form, workflow, document-type, list, menu) and a `key`".into(),
+                    ),
+                }
+            }
+        }
+        Some(_) => report.error(
+            "KS-WSP-012",
+            f,
+            "/externals",
+            "`externals` must be an array".into(),
+        ),
+    }
+    (owned, externals)
+}
+
+/// R-2 and R-3: what the five folders hold.
+fn load_files(root: &Path, report: &mut Report) -> Vec<Loaded> {
+    let mut out = Vec::new();
+    for kind in Kind::ALL {
+        let dir = root.join(kind.folder());
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut names: Vec<(String, bool)> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| {
+                let is_file = e.file_type().map(|t| t.is_file()).unwrap_or(false);
+                (e.file_name().to_string_lossy().into_owned(), is_file)
+            })
+            .collect();
+        names.sort();
+        for (name, is_file) in names {
+            let rel = format!("{}/{name}", kind.folder());
+            if !is_file || !name.ends_with(".json") {
+                report.error(
+                    "KS-WSP-003",
+                    &rel,
+                    "",
+                    format!(
+                        "only <key>.json files belong in {}/ (KARF R-2)",
+                        kind.folder()
+                    ),
+                );
+                continue;
+            }
+            let Some(body) = read_json(root, &rel, Some(kind), report) else {
+                continue;
+            };
+            let field = kind.key_field();
+            let Some(key) = body.get(field).and_then(Value::as_str).map(str::to_string) else {
+                report.error(
+                    "KS-WSP-013",
+                    &rel,
+                    &pointer(&[field]),
+                    format!("`{field}` is required"),
+                );
+                continue;
+            };
+            if !is_portable_key(&key) {
+                report.error(
+                    "KS-WSP-004",
+                    &rel,
+                    &pointer(&[field]),
+                    format!("`{key}` cannot be a portable file name (KARF R-3)"),
+                );
+            } else if name != format!("{}.json", key.to_lowercase()) {
+                report.error(
+                    "KS-WSP-004",
+                    &rel,
+                    &pointer(&[field]),
+                    format!(
+                        "a file holding `{key}` must be named {}.json (KARF R-3)",
+                        key.to_lowercase()
+                    ),
+                );
+            }
+            out.push(Loaded {
+                r: DefRef::new(kind, key),
+                path: rel,
+                body,
+            });
+        }
+    }
+    out
+}
+
+/// R-7: the manifest lists exactly the definition files present.
+fn check_manifest_matches_files(owned: &BTreeSet<DefRef>, loaded: &[Loaded], report: &mut Report) {
+    let present: BTreeSet<&DefRef> = loaded.iter().map(|l| &l.r).collect();
+    for l in loaded {
+        if !owned.contains(&l.r) {
+            report.error(
+                "KS-WSP-007",
+                &l.path,
+                "",
+                format!(
+                    "{} is not listed in plugin.json's `definitions` (KARF R-7)",
+                    l.r
+                ),
+            );
+        }
+    }
+    for r in owned {
+        if !present.contains(r) {
+            report.error(
+                "KS-WSP-007",
+                MANIFEST,
+                &pointer(&["definitions", r.kind.manifest_field()]),
+                format!("{r} is listed, and {} does not exist (KARF R-7)", r.path()),
+            );
+        }
+    }
+}
+
+fn check_definition(l: &Loaded, known: &BTreeSet<DefRef>, report: &mut Report) {
+    check_shape(l, report);
+    let file = l.path.as_str();
+    let body = &l.body;
+    let resolve = |report: &mut Report, kind: Kind, key: &str, at: &str| {
+        if !known.contains(&DefRef::new(kind, key)) {
+            report.error(
+                "KS-VAL-201",
+                file,
+                at,
+                format!("{kind} `{key}` is neither in this app nor declared in `externals`"),
+            );
+        }
+    };
+    match l.r.kind {
+        Kind::Form => {
+            let form_id = body
+                .get("definition")
+                .and_then(|d| d.get("formId"))
+                .and_then(Value::as_str);
+            if body.get("definition").is_some_and(Value::is_object)
+                && form_id != Some(l.r.key.as_str())
+            {
+                report.error(
+                    "KS-VAL-101",
+                    file,
+                    "/definition/formId",
+                    format!(
+                        "`definition.formId` must equal formKey `{}` (KARF R-16)",
+                        l.r.key
+                    ),
+                );
+            }
+            check_body_size(l, report);
+        }
+        Kind::Workflow => {
+            let key = body
+                .get("definition")
+                .and_then(|d| d.get("workflowKey"))
+                .and_then(Value::as_str);
+            if body.get("definition").is_some_and(Value::is_object) && key != Some(l.r.key.as_str())
+            {
+                report.error(
+                    "KS-VAL-102",
+                    file,
+                    "/definition/workflowKey",
+                    format!(
+                        "`definition.workflowKey` must equal workflowKey `{}` (KARF R-18)",
+                        l.r.key
+                    ),
+                );
+            }
+            let k = &l.r.key;
+            let jwss_key = k.starts_with(|c: char| c.is_ascii_lowercase())
+                && k.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !jwss_key {
+                report.error(
+                    "KS-WSP-014",
+                    file,
+                    "/workflowKey",
+                    format!("`{k}` does not match JWSS's ^[a-z][a-z0-9_]*$"),
+                );
+            }
+            if let Some(def) = body.get("definition") {
+                let mut users = Vec::new();
+                user_assignments(def, "/definition", &mut users);
+                for at in users {
+                    report.warn(
+                        "KS-VAL-120",
+                        file,
+                        &at,
+                        "a user assignment names one tenant's user; plan checks it exists on the target (KARF R-20)".into(),
+                    );
+                }
+            }
+            check_body_size(l, report);
+        }
+        Kind::DocumentType => {
+            if let Some(key) = body.get("formKey").and_then(Value::as_str) {
+                resolve(report, Kind::Form, key, "/formKey");
+            }
+            if let Some(key) = body.get("listKey").and_then(Value::as_str) {
+                resolve(report, Kind::List, key, "/listKey");
+            }
+            let bindings = body
+                .get("workflows")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for (i, b) in bindings.iter().enumerate() {
+                if let Some(key) = b.get("workflowKey").and_then(Value::as_str) {
+                    resolve(
+                        report,
+                        Kind::Workflow,
+                        key,
+                        &format!("/workflows/{i}/workflowKey"),
+                    );
+                }
+            }
+            check_bindings(file, &bindings, report);
+        }
+        Kind::List => {
+            const FILTER_KEYS: [&str; 5] =
+                ["search", "status", "priority", "entityType", "entityId"];
+            for (i, filter) in body
+                .get("filters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Some(key) = filter.get("filterKey").and_then(Value::as_str)
+                    && !FILTER_KEYS.contains(&key)
+                {
+                    report.warn(
+                        "KS-VAL-140",
+                        file,
+                        &format!("/filters/{i}/filterKey"),
+                        format!(
+                            "Kelir's renderer takes no filter `{key}`; it accepts {} (KARF R-25)",
+                            FILTER_KEYS.join(", ")
+                        ),
+                    );
+                }
+            }
+        }
+        Kind::Menu => {
+            if let Some(parent) = body.get("parentMenuKey").and_then(Value::as_str) {
+                resolve(report, Kind::Menu, parent, "/parentMenuKey");
+            }
+            if let Some(route) = body.get("routePath").and_then(Value::as_str) {
+                if !route.starts_with('/') || route.starts_with("//") {
+                    report.error(
+                        "KS-WSP-014",
+                        file,
+                        "/routePath",
+                        "`routePath` must start with a single `/`".into(),
+                    );
+                }
+                if let Some(list) = route.strip_prefix("/lists/")
+                    && !list.is_empty()
+                    && !list.contains('/')
+                    && !known.contains(&DefRef::new(Kind::List, list))
+                {
+                    report.warn(
+                        "KS-VAL-151",
+                        file,
+                        "/routePath",
+                        format!("`{route}` opens list `{list}`, which is neither in this app nor external (KARF R-27)"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_body_size(l: &Loaded, report: &mut Report) {
+    if let Some(def) = l.body.get("definition") {
+        let size = canonical::to_bytes(Some(l.r.kind), def).len();
+        if size > MAX_BODY {
+            report.error(
+                "KS-WSP-014",
+                &l.path,
+                "/definition",
+                format!("the definition is {size} bytes in canonical form; KARF allows 1 MiB"),
+            );
+        }
+    }
+}
+
+/// R-20: an object with `assigneeType: USER`, any `userId` member, or the
+/// `USER:<id>` shorthand (JWSS §5.3).
+fn user_assignments(v: &Value, at: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            if map.get("assigneeType").and_then(Value::as_str) == Some("USER")
+                || map.contains_key("userId")
+            {
+                out.push(at.to_string());
+                return;
+            }
+            for (name, member) in map {
+                user_assignments(member, &format!("{at}/{}", escape(name)), out);
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                user_assignments(item, &format!("{at}/{i}"), out);
+            }
+        }
+        Value::String(s) => {
+            if let Some(id) = s.strip_prefix("USER:")
+                && !id.is_empty()
+                && !id.contains(char::is_whitespace)
+            {
+                out.push(at.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// R-23 (FR-VAL-004): exactly one unconditional binding, with the lowest
+/// priority number; a warning on every condition, which Kelir does not evaluate.
+fn check_bindings(file: &str, bindings: &[Value], report: &mut Report) {
+    if bindings.is_empty() {
+        return;
+    }
+    let priority = |b: &Value| b.get("priority").and_then(Value::as_i64);
+    let unconditional: Vec<usize> = bindings
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.get("conditionExpression").is_none_or(Value::is_null))
+        .map(|(i, _)| i)
+        .collect();
+    for (i, b) in bindings.iter().enumerate() {
+        if b.get("conditionExpression").is_some_and(|c| !c.is_null()) {
+            report.warn(
+                "KS-VAL-131",
+                file,
+                &format!("/workflows/{i}/conditionExpression"),
+                "current Kelir stores binding conditions and never evaluates them (KARF R-23)"
+                    .into(),
+            );
+        }
+    }
+    match unconditional.as_slice() {
+        [only] => {
+            let p = priority(&bindings[*only]);
+            let undercut = bindings
+                .iter()
+                .enumerate()
+                .any(|(i, b)| i != *only && priority(b).is_some_and(|q| p.is_none_or(|p| q <= p)));
+            if undercut {
+                report.error(
+                    "KS-VAL-130",
+                    file,
+                    &format!("/workflows/{only}/priority"),
+                    "the unconditional binding must have the lowest priority number of all bindings (KARF R-23)".into(),
+                );
+            }
+        }
+        [] => report.error(
+            "KS-VAL-130",
+            file,
+            "/workflows",
+            "exactly one binding must have no conditionExpression; none does (KARF R-23)".into(),
+        ),
+        many => report.error(
+            "KS-VAL-130",
+            file,
+            "/workflows",
+            format!(
+                "exactly one binding must have no conditionExpression; {} do (KARF R-23)",
+                many.len()
+            ),
+        ),
+    }
+}
+
+/// R-26: no parent cycle, and at most 32 ancestors, counted in the app.
+fn check_menu_tree(menus: &BTreeMap<String, (String, Option<String>)>, report: &mut Report) {
+    for (key, (file, _)) in menus {
+        let mut seen = BTreeSet::from([key.clone()]);
+        let mut at = key.clone();
+        let mut depth = 0;
+        while let Some((_, Some(parent))) = menus.get(&at) {
+            depth += 1;
+            if !seen.insert(parent.clone()) {
+                if parent == key {
+                    report.error(
+                        "KS-VAL-150",
+                        file,
+                        "/parentMenuKey",
+                        format!("menu `{key}` is its own ancestor (KARF R-26)"),
+                    );
+                }
+                break;
+            }
+            if depth > 32 {
+                report.error(
+                    "KS-VAL-150",
+                    file,
+                    "/parentMenuKey",
+                    format!("menu `{key}` has more than 32 ancestors (KARF R-26)"),
+                );
+                break;
+            }
+            at = parent.clone();
+        }
+    }
+}
+
+/// KARF §5's property tables: allow-list (KS-WSP-009), required (KS-WSP-013),
+/// types and values (KS-WSP-014). JFSS and JWSS bodies are `kelir-schema`'s.
+fn check_shape(l: &Loaded, report: &mut Report) {
+    use Ty::*;
+    const STATUS: &[&str] = &["DRAFT", "ACTIVE", "DEPRECATED"];
+    const BINDING: &[Field] = &[
+        Field::req("workflowKey", Str(Some(64))),
+        Field::opt("conditionExpression", Str(None)),
+        Field::req("priority", Int(None, None)),
+        Field::opt("validFrom", Date),
+        Field::opt("validTo", Date),
+    ];
+    const NUMBERING: &[Field] = &[
+        Field::req("ruleTemplate", Str(None)),
+        Field::req(
+            "sequenceScope",
+            Enum(&["GLOBAL", "YEAR", "MONTH", "DEPARTMENT_YEAR"]),
+        ),
+        Field::req("sequencePadding", Int(Some(1), Some(20))),
+        Field::req("gapPolicy", Enum(&["GAPLESS", "ALLOW_GAPS"])),
+    ];
+    const SORT: &[Field] = &[
+        Field::req("key", Str(None)),
+        Field::req("dir", Enum(&["asc", "desc"])),
+    ];
+    const COLUMN: &[Field] = &[
+        Field::req("columnKey", Str(None)),
+        Field::req("label", Str(None)),
+        Field::opt("dataType", Str(None)),
+        Field::opt("format", Str(None)),
+        Field::req("isSortable", Bool),
+        Field::opt("width", Str(None)),
+    ];
+    const FILTER: &[Field] = &[
+        Field::req("filterKey", Str(None)),
+        Field::req("label", Str(None)),
+        Field::req(
+            "filterType",
+            Enum(&[
+                "TEXT",
+                "ENUM",
+                "LOOKUP",
+                "DATE_RANGE",
+                "NUMBER_RANGE",
+                "BOOLEAN",
+            ]),
+        ),
+        Field::opt("optionsJson", Any),
+        Field::req("isDefault", Bool),
+    ];
+    let fields: &[Field] = match l.r.kind {
+        Kind::Form => &[
+            Field::req("formKey", Str(Some(64))),
+            Field::req("title", Str(None)),
+            Field::req("definition", Object(None)),
+        ],
+        Kind::Workflow => &[
+            Field::req("workflowKey", Str(Some(64))),
+            Field::req("name", Str(None)),
+            Field::opt("description", Str(None)),
+            Field::req("definition", Object(None)),
+        ],
+        Kind::DocumentType => &[
+            Field::req("typeCode", Str(Some(64))),
+            Field::req("name", Str(None)),
+            Field::opt("description", Str(None)),
+            Field::opt("category", Str(None)),
+            Field::opt("formKey", Str(Some(64))),
+            Field::opt("listKey", Str(Some(64))),
+            Field::opt(
+                "defaultSecurityLevel",
+                Enum(&["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"]),
+            ),
+            Field::opt("targetEntityType", Enum(&["PARTY", "FACILITY"])),
+            Field::opt("status", Enum(STATUS)),
+            Field::req("workflows", Array(BINDING)),
+            Field::opt("numberingRule", Object(Some(NUMBERING))),
+        ],
+        Kind::List => &[
+            Field::req("listKey", Str(Some(64))),
+            Field::req("title", Str(None)),
+            Field::opt("defaultSort", Array(SORT)),
+            Field::req("pageSize", Int(Some(1), Some(100))),
+            Field::req("status", Enum(STATUS)),
+            Field::req("columns", Array(COLUMN)),
+            Field::req("filters", Array(FILTER)),
+        ],
+        Kind::Menu => &[
+            Field::req("menuKey", Str(Some(64))),
+            Field::req("label", Str(Some(200))),
+            Field::opt("icon", Str(Some(64))),
+            Field::opt("parentMenuKey", Str(Some(64))),
+            Field::opt("routePath", Str(Some(2048))),
+            Field::opt("requiredPermission", Str(Some(64))),
+            Field::req("sortOrder", Int(None, None)),
+            Field::req("isEnabled", Bool),
+        ],
+    };
+    check_object(&l.path, "", &l.body, fields, true, report);
+}
+
+#[derive(Clone, Copy)]
+enum Ty {
+    /// With an optional maximum length in characters.
+    Str(Option<usize>),
+    Enum(&'static [&'static str]),
+    Int(Option<i64>, Option<i64>),
+    Bool,
+    /// `YYYY-MM-DD`.
+    Date,
+    /// An object; `None` leaves its members to `kelir-schema`.
+    Object(Option<&'static [Field]>),
+    Array(&'static [Field]),
+    Any,
+}
+
+#[derive(Clone, Copy)]
+struct Field {
+    name: &'static str,
+    ty: Ty,
+    required: bool,
+}
+
+impl Field {
+    const fn req(name: &'static str, ty: Ty) -> Field {
+        Field {
+            name,
+            ty,
+            required: true,
+        }
+    }
+
+    const fn opt(name: &'static str, ty: Ty) -> Field {
+        Field {
+            name,
+            ty,
+            required: false,
+        }
+    }
+}
+
+fn check_object(
+    file: &str,
+    at: &str,
+    obj: &Map<String, Value>,
+    fields: &[Field],
+    top: bool,
+    report: &mut Report,
+) {
+    for name in obj.keys() {
+        if top && name == "$schema" {
+            continue;
+        }
+        if !fields.iter().any(|f| f.name == name) {
+            let why = if name == "nextSequence" {
+                "is the tenant's running counter and never belongs in a file (KARF R-22)"
+                    .to_string()
+            } else {
+                "is not a KARF property here".to_string()
+            };
+            report.error(
+                "KS-WSP-009",
+                file,
+                &format!("{at}/{}", escape(name)),
+                format!("`{name}` {why}"),
+            );
+        }
+    }
+    for field in fields {
+        let here = format!("{at}/{}", escape(field.name));
+        match obj.get(field.name) {
+            None if field.required => {
+                report.error(
+                    "KS-WSP-013",
+                    file,
+                    &here,
+                    format!("`{}` is required", field.name),
+                );
+            }
+            None => {}
+            Some(Value::Null) => report.error(
+                "KS-WSP-014",
+                file,
+                &here,
+                format!("`{}` is null; leave it out instead (KARF R-14)", field.name),
+            ),
+            Some(v) => check_value(file, &here, field.name, v, field.ty, report),
+        }
+    }
+}
+
+fn check_value(file: &str, at: &str, name: &str, v: &Value, ty: Ty, report: &mut Report) {
+    let mut bad = |why: String| report.error("KS-WSP-014", file, at, format!("`{name}` {why}"));
+    match ty {
+        Ty::Any => {}
+        Ty::Str(max) => match v.as_str() {
+            None => bad("must be a string".into()),
+            Some(s) => {
+                if let Some(max) = max
+                    && s.chars().count() > max
+                {
+                    bad(format!("is longer than {max} characters"));
+                }
+            }
+        },
+        Ty::Enum(values) => match v.as_str() {
+            Some(s) if values.contains(&s) => {}
+            _ => bad(format!("must be one of {}", values.join(", "))),
+        },
+        Ty::Int(min, max) => match v.as_i64() {
+            None => bad("must be an integer".into()),
+            Some(n) => {
+                if min.is_some_and(|m| n < m) || max.is_some_and(|m| n > m) {
+                    let range = format!(
+                        "{}–{}",
+                        min.map(|m| m.to_string()).unwrap_or_default(),
+                        max.map(|m| m.to_string()).unwrap_or_default()
+                    );
+                    bad(format!("must be within {range}"));
+                }
+            }
+        },
+        Ty::Bool => {
+            if !v.is_boolean() {
+                bad("must be true or false".into());
+            }
+        }
+        Ty::Date => {
+            let ok = v.as_str().is_some_and(|s| {
+                let b = s.as_bytes();
+                b.len() == 10
+                    && b[4] == b'-'
+                    && b[7] == b'-'
+                    && b.iter()
+                        .enumerate()
+                        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+            });
+            if !ok {
+                bad("must be a date, YYYY-MM-DD".into());
+            }
+        }
+        Ty::Object(fields) => match (v, fields) {
+            (Value::Object(obj), Some(fields)) => {
+                let obj = obj.clone();
+                check_object(file, at, &obj, fields, false, report);
+            }
+            (Value::Object(_), None) => {}
+            _ => bad("must be an object".into()),
+        },
+        Ty::Array(fields) => match v {
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    let here = format!("{at}/{i}");
+                    match item {
+                        Value::Object(obj) => check_object(file, &here, obj, fields, false, report),
+                        _ => report.error(
+                            "KS-WSP-014",
+                            file,
+                            &here,
+                            format!("each `{name}` item must be an object"),
+                        ),
+                    }
+                }
+            }
+            _ => bad("must be an array".into()),
+        },
+    }
+}
+
+fn pointer(tokens: &[&str]) -> String {
+    tokens.iter().map(|t| format!("/{}", escape(t))).collect()
+}
+
+/// RFC 6901.
+fn escape(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Fixture(tempfile::TempDir);
+
+    impl Fixture {
+        /// A valid app: a document type with its form, workflow, list and two menus.
+        fn new() -> Fixture {
+            let f = Fixture(tempfile::tempdir().unwrap());
+            f.manifest(json!({
+                "category": "DOCUMENT_TYPE",
+                "definitions": { "documentTypes": ["PR"], "forms": ["pr_form"], "lists": ["my_prs"],
+                                 "menus": ["procurement", "procurement_mine"], "workflows": ["pr_flow"] },
+                "externals": [ { "kind": "menu", "key": "home" } ],
+                "kelirVersion": ">=1.0.0 <2.0.0", "manifestVersion": "1.1.0", "name": "PR",
+                "pluginId": "purchase-requisition", "publisher": "GAWS IT", "version": "1.0.0"
+            }));
+            f.def(
+                Kind::Form,
+                "pr_form",
+                json!({ "formKey": "pr_form", "title": "PR",
+                "definition": { "formId": "pr_form", "version": "2.0.1", "components": [] } }),
+            );
+            f.def(
+                Kind::Workflow,
+                "pr_flow",
+                json!({ "workflowKey": "pr_flow", "name": "PR flow",
+                "definition": { "workflowKey": "pr_flow", "states": [] } }),
+            );
+            f.def(Kind::List, "my_prs", json!({ "listKey": "my_prs", "title": "Mine", "pageSize": 20,
+                "status": "ACTIVE", "columns": [ { "columnKey": "documentNumber", "label": "No.", "isSortable": true } ],
+                "filters": [ { "filterKey": "status", "label": "Status", "filterType": "ENUM", "isDefault": false } ] }));
+            f.def(
+                Kind::DocumentType,
+                "PR",
+                json!({ "typeCode": "PR", "name": "PR", "formKey": "pr_form",
+                "listKey": "my_prs", "status": "ACTIVE",
+                "workflows": [ { "workflowKey": "pr_flow", "priority": 1 } ],
+                "numberingRule": { "ruleTemplate": "PR-{sequence}", "sequenceScope": "YEAR",
+                                   "sequencePadding": 4, "gapPolicy": "GAPLESS" } }),
+            );
+            f.def(
+                Kind::Menu,
+                "procurement",
+                json!({ "menuKey": "procurement", "label": "Procurement",
+                "parentMenuKey": "home", "sortOrder": 0, "isEnabled": true }),
+            );
+            f.def(Kind::Menu, "procurement_mine", json!({ "menuKey": "procurement_mine", "label": "Mine",
+                "parentMenuKey": "procurement", "routePath": "/lists/my_prs", "sortOrder": 1, "isEnabled": true }));
+            f
+        }
+
+        fn root(&self) -> &Path {
+            self.0.path()
+        }
+
+        fn manifest(&self, v: Value) {
+            fs::write(self.root().join(MANIFEST), canonical::to_bytes(None, &v)).unwrap();
+        }
+
+        fn def(&self, kind: Kind, key: &str, v: Value) {
+            let dir = self.root().join(kind.folder());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join(format!("{}.json", key.to_lowercase())),
+                canonical::to_bytes(Some(kind), &v),
+            )
+            .unwrap();
+        }
+
+        fn edit(&self, kind: Kind, key: &str, f: impl FnOnce(&mut Value)) {
+            let path = self
+                .root()
+                .join(kind.folder())
+                .join(format!("{}.json", key.to_lowercase()));
+            let mut v: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            f(&mut v);
+            self.def(kind, key, v);
+        }
+
+        fn codes(&self) -> Vec<(&'static str, String, String)> {
+            validate(self.root())
+                .violations
+                .into_iter()
+                .map(|v| (v.code, v.file, v.pointer))
+                .collect()
+        }
+    }
+
+    fn c(code: &'static str, file: &str, pointer: &str) -> (&'static str, String, String) {
+        (code, file.to_string(), pointer.to_string())
+    }
+
+    #[test]
+    fn a_valid_app_has_no_violations() {
+        let f = Fixture::new();
+        let report = validate(f.root());
+        assert_eq!(report.violations, vec![]);
+        assert_eq!(report.files, 6);
+        assert!(report.ok(true));
+    }
+
+    #[test]
+    fn r7_the_manifest_and_files_must_agree() {
+        let f = Fixture::new();
+        f.def(
+            Kind::Menu,
+            "extra",
+            json!({ "menuKey": "extra", "label": "X", "sortOrder": 0, "isEnabled": true }),
+        );
+        fs::remove_file(f.root().join("lists/my_prs.json")).unwrap();
+        let codes = f.codes();
+        assert!(
+            codes.contains(&c("KS-WSP-007", "menus/extra.json", "")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-007", "plugin.json", "/definitions/lists")),
+            "{codes:?}"
+        );
+        // The type's listKey still resolves: the key is listed, and R-7 already names the gap.
+        assert!(!codes.iter().any(|v| v.0 == "KS-VAL-201"), "{codes:?}");
+    }
+
+    #[test]
+    fn ks_val_201_a_reference_neither_owned_nor_external() {
+        let f = Fixture::new();
+        f.edit(Kind::DocumentType, "PR", |v| {
+            v["workflows"][0]["workflowKey"] = json!("other_flow")
+        });
+        f.edit(Kind::Menu, "procurement", |v| {
+            v["parentMenuKey"] = json!("root")
+        });
+        let codes = f.codes();
+        assert!(
+            codes.contains(&c(
+                "KS-VAL-201",
+                "document-types/pr.json",
+                "/workflows/0/workflowKey"
+            )),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-VAL-201", "menus/procurement.json", "/parentMenuKey")),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn r2_r3_stray_files_and_misnamed_files() {
+        let f = Fixture::new();
+        fs::write(f.root().join("forms/notes.txt"), "x").unwrap();
+        fs::create_dir_all(f.root().join("forms/nested")).unwrap();
+        f.edit(Kind::Menu, "procurement", |v| {
+            v["menuKey"] = json!("Procurement2")
+        });
+        let codes = f.codes();
+        assert!(
+            codes.contains(&c("KS-WSP-003", "forms/notes.txt", "")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-003", "forms/nested", "")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-004", "menus/procurement.json", "/menuKey")),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn r6_r4_manifest_keys_sorted_unique_and_case_distinct() {
+        let f = Fixture::new();
+        let mut m: Value =
+            serde_json::from_slice(&fs::read(f.root().join(MANIFEST)).unwrap()).unwrap();
+        m["definitions"]["menus"] = json!(["procurement_mine", "procurement", "procurement"]);
+        m["definitions"]["lists"] = json!(["MY_PRS", "my_prs"]);
+        f.manifest(m);
+        let codes = f.codes();
+        assert!(
+            codes.contains(&c("KS-WSP-008", "plugin.json", "/definitions/menus/1")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-008", "plugin.json", "/definitions/menus/2")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-005", "plugin.json", "/definitions/lists/1")),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn the_manifest_shape_is_checked() {
+        let f = Fixture::new();
+        let mut m: Value =
+            serde_json::from_slice(&fs::read(f.root().join(MANIFEST)).unwrap()).unwrap();
+        m["version"] = json!("1.0");
+        m["kelirVersion"] = json!("^1.0.0");
+        m["checksum"] = json!("sha256:x");
+        m.as_object_mut().unwrap().remove("publisher");
+        m["author"] = json!("someone");
+        f.manifest(m);
+        let report = validate(f.root());
+        let codes: Vec<_> = report
+            .violations
+            .iter()
+            .map(|v| (v.code, v.pointer.as_str(), v.severity))
+            .collect();
+        assert!(
+            codes.contains(&("KS-WSP-014", "/version", Severity::Error)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("KS-WSP-011", "/kelirVersion", Severity::Error)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("KS-WSP-014", "/checksum", Severity::Error)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("KS-WSP-013", "/publisher", Severity::Error)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("KS-WSP-009", "/author", Severity::Warning)),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn r16_r18_body_keys_must_match() {
+        let f = Fixture::new();
+        f.edit(Kind::Form, "pr_form", |v| {
+            v["definition"]["formId"] = json!("other")
+        });
+        f.edit(Kind::Workflow, "pr_flow", |v| {
+            v["definition"]
+                .as_object_mut()
+                .unwrap()
+                .remove("workflowKey");
+        });
+        let codes = f.codes();
+        assert!(
+            codes.contains(&c("KS-VAL-101", "forms/pr_form.json", "/definition/formId")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c(
+                "KS-VAL-102",
+                "workflows/pr_flow.json",
+                "/definition/workflowKey"
+            )),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn karf_5_allow_list_required_and_values() {
+        let f = Fixture::new();
+        f.edit(Kind::DocumentType, "PR", |v| {
+            v["numberingRule"]["nextSequence"] = json!(42);
+            v["defaultSecurityLevel"] = json!("SECRET");
+            v["description"] = Value::Null;
+            v["workflows"][0]["validFrom"] = json!("2026-1-1");
+        });
+        f.edit(Kind::List, "my_prs", |v| {
+            v["pageSize"] = json!(500);
+            v["columns"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("isSortable");
+            v["entityId"] = json!("e-1");
+        });
+        let codes = f.codes();
+        let pr = "document-types/pr.json";
+        assert!(
+            codes.contains(&c("KS-WSP-009", pr, "/numberingRule/nextSequence")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-014", pr, "/defaultSecurityLevel")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-014", pr, "/description")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-014", pr, "/workflows/0/validFrom")),
+            "{codes:?}"
+        );
+        let list = "lists/my_prs.json";
+        assert!(
+            codes.contains(&c("KS-WSP-014", list, "/pageSize")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-013", list, "/columns/0/isSortable")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-009", list, "/entityId")),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn r23_one_unconditional_binding_with_the_lowest_priority() {
+        let f = Fixture::new();
+        f.edit(Kind::DocumentType, "PR", |v| {
+            v["workflows"] = json!([
+                { "workflowKey": "pr_flow", "priority": 2 },
+                { "workflowKey": "pr_flow", "priority": 1, "conditionExpression": "{\"==\": [1, 1]}" }
+            ]);
+        });
+        let report = validate(f.root());
+        let pr = "document-types/pr.json";
+        let codes: Vec<_> = report
+            .violations
+            .iter()
+            .map(|v| (v.code, v.pointer.as_str(), v.severity))
+            .collect();
+        assert!(
+            codes.contains(&("KS-VAL-130", "/workflows/0/priority", Severity::Error)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&(
+                "KS-VAL-131",
+                "/workflows/1/conditionExpression",
+                Severity::Warning
+            )),
+            "{codes:?}"
+        );
+        assert!(report.violations.iter().all(|v| v.file == pr));
+
+        f.edit(Kind::DocumentType, "PR", |v| {
+            v["workflows"] = json!([
+                { "workflowKey": "pr_flow", "priority": 1 },
+                { "workflowKey": "pr_flow", "priority": 2 }
+            ]);
+        });
+        assert!(f.codes().contains(&c("KS-VAL-130", pr, "/workflows")));
+    }
+
+    #[test]
+    fn r26_menu_cycles_and_r27_unknown_list_routes() {
+        let f = Fixture::new();
+        f.edit(Kind::Menu, "procurement", |v| {
+            v["parentMenuKey"] = json!("procurement_mine")
+        });
+        f.edit(Kind::Menu, "procurement_mine", |v| {
+            v["routePath"] = json!("/lists/nowhere")
+        });
+        let report = validate(f.root());
+        let codes: Vec<_> = report
+            .violations
+            .iter()
+            .map(|v| (v.code, v.file.as_str(), v.severity))
+            .collect();
+        assert!(
+            codes.contains(&("KS-VAL-150", "menus/procurement.json", Severity::Error)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("KS-VAL-150", "menus/procurement_mine.json", Severity::Error)),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&(
+                "KS-VAL-151",
+                "menus/procurement_mine.json",
+                Severity::Warning
+            )),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn r20_user_assignments_and_r25_filters_warn() {
+        let f = Fixture::new();
+        f.edit(Kind::Workflow, "pr_flow", |v| {
+            v["definition"]["states"] = json!([
+                { "code": "REVIEW", "task": { "assignment": { "assigneeType": "USER", "userId": "u-1" } } },
+                { "code": "SIGN", "task": { "assignment": "USER:u-2" } },
+                { "code": "DONE", "label": "USER: not an id" }
+            ]);
+        });
+        f.edit(Kind::List, "my_prs", |v| {
+            v["filters"][0]["filterKey"] = json!("department")
+        });
+        let codes = f.codes();
+        let wf = "workflows/pr_flow.json";
+        assert!(
+            codes.contains(&c("KS-VAL-120", wf, "/definition/states/0/task/assignment")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-VAL-120", wf, "/definition/states/1/task/assignment")),
+            "{codes:?}"
+        );
+        assert_eq!(
+            codes.iter().filter(|v| v.0 == "KS-VAL-120").count(),
+            2,
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c(
+                "KS-VAL-140",
+                "lists/my_prs.json",
+                "/filters/0/filterKey"
+            )),
+            "{codes:?}"
+        );
+        let report = validate(f.root());
+        assert!(report.ok(false), "warnings pass without --strict");
+        assert!(!report.ok(true), "and fail with it");
+    }
+
+    #[test]
+    fn non_canonical_files_warn_and_unparseable_files_error() {
+        let f = Fixture::new();
+        fs::write(
+            f.root().join("lists/my_prs.json"),
+            r#"{"title": "Mine", "listKey": "my_prs", "pageSize": 20, "status": "ACTIVE", "columns": [], "filters": []}"#,
+        )
+        .unwrap();
+        fs::write(f.root().join("workflows/pr_flow.json"), "{ not json").unwrap();
+        let codes = f.codes();
+        assert!(
+            codes.contains(&c("KS-WSP-006", "lists/my_prs.json", "")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&c("KS-WSP-010", "workflows/pr_flow.json", "")),
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn no_manifest_is_one_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = validate(dir.path());
+        assert_eq!(report.violations.len(), 1);
+        assert_eq!(report.violations[0].code, "KS-WSP-010");
+    }
+}

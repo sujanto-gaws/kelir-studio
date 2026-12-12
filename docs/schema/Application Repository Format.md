@@ -301,7 +301,7 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 | `….signingKeys` | string[] | OPTIONAL. minisign public keys |
 | `….caCertificate` | path | OPTIONAL. Extra CA bundle, relative to the file |
 
-- **R-28** No property may hold a password, token or private key. A key whose name matches `/(pass|secret|token|key)$/i` other than `signingKeys` is refused (`KS-ENV-002`).
+- **R-28** No property may hold a password, token or private key. A key whose name matches `/(pass|password|secret|token|key)$/i` other than `signingKeys` is refused (`KS-ENV-002`). *(2026-12-13: `password` added; the pattern missed the property this rule's first sentence names first.)*
 
 ## 7. Packages
 

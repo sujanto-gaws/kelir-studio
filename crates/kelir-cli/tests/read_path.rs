@@ -1,0 +1,442 @@
+//! Phase 1's read path end to end: the `kelir` binary against the stub Kelir.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use kelir_stub::{State, Stub, TEST_TOKEN};
+use serde_json::{Value, json};
+
+struct World {
+    stub: Stub,
+    app: tempfile::TempDir,
+}
+
+impl World {
+    fn new(state: State) -> World {
+        let stub = Stub::start(state);
+        let app = tempfile::tempdir().unwrap();
+        let out = kelir(
+            app.path(),
+            &[
+                "init",
+                "--id",
+                "purchase-requisition",
+                "--publisher",
+                "GAWS IT",
+            ],
+            true,
+        );
+        assert!(out.status.success(), "init: {}", text(&out.stderr));
+        fs::write(
+            app.path().join("kelir.envs.json"),
+            json!({ "environments": { "dev": { "baseUrl": stub.url, "tenant": "ACME" } }, "version": 1 })
+                .to_string(),
+        )
+        .unwrap();
+        World { stub, app }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        kelir(self.app.path(), args, true)
+    }
+
+    fn file(&self, path: &str) -> String {
+        fs::read_to_string(self.app.path().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn json_file(&self, path: &str) -> Value {
+        serde_json::from_str(&self.file(path)).unwrap()
+    }
+
+    fn adopt(&self) -> Output {
+        let out = self.run(&["pull", "--env", "dev", "--from-document-type", "PR"]);
+        assert!(out.status.success(), "adopt: {}", text(&out.stderr));
+        out
+    }
+}
+
+fn kelir(dir: &Path, args: &[&str], with_token: bool) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kelir"));
+    cmd.current_dir(dir).args(args);
+    for var in [
+        "KELIR_ENV",
+        "KELIR_ROOT",
+        "KELIR_FORMAT",
+        "KELIR_TOKEN",
+        "KELIR_TOKEN_DEV",
+        "KELIR_USERNAME",
+        "KELIR_PASSWORD",
+        "CI",
+    ] {
+        cmd.env_remove(var);
+    }
+    if with_token {
+        cmd.env("KELIR_TOKEN", TEST_TOKEN);
+    }
+    cmd.output().expect("the kelir binary runs")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn adopting_a_document_type_writes_its_app_by_key() {
+    let w = World::new(State::fixture());
+    let out = w.adopt();
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.starts_with("pulled 6 definitions from dev (Kelir 1.0.2, tenant ACME)\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  + forms/purchase_requisition.json"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("r5 PUBLISHED"), "{stdout}");
+    assert!(stdout.contains(
+        "note: document-types/pr.json: pins form purchase_requisition r4; latest live is r5"
+    ));
+
+    assert_eq!(
+        w.file("document-types/pr.json"),
+        r#"{
+  "category": "PROCUREMENT",
+  "defaultSecurityLevel": "INTERNAL",
+  "formKey": "purchase_requisition",
+  "listKey": "my_requisitions",
+  "name": "Purchase Requisition",
+  "numberingRule": {
+    "gapPolicy": "GAPLESS",
+    "ruleTemplate": "PR-{year}-{sequence}",
+    "sequencePadding": 4,
+    "sequenceScope": "YEAR"
+  },
+  "status": "ACTIVE",
+  "typeCode": "PR",
+  "workflows": [
+    {
+      "priority": 1,
+      "workflowKey": "pr_approval"
+    }
+  ]
+}
+"#
+    );
+    // The form is the latest live revision, its definition in authored order.
+    let form = w.file("forms/purchase_requisition.json");
+    assert!(form.starts_with(
+        "{\n  \"definition\": {\n    \"formId\": \"purchase_requisition\",\n    \"version\""
+    ));
+    assert!(form.contains("\"label\": \"Items\""));
+    assert_eq!(
+        w.json_file("menus/procurement_my_requisitions.json"),
+        json!({ "isEnabled": true, "label": "My requisitions", "menuKey": "procurement_my_requisitions",
+                "parentMenuKey": "procurement", "routePath": "/lists/my_requisitions", "sortOrder": 0 })
+    );
+    let manifest = w.json_file("plugin.json");
+    assert_eq!(
+        manifest["definitions"],
+        json!({ "documentTypes": ["PR"], "forms": ["purchase_requisition"], "lists": ["my_requisitions"],
+                "menus": ["procurement", "procurement_my_requisitions"], "workflows": ["pr_approval"] })
+    );
+    assert_eq!(
+        manifest["externals"],
+        json!([{ "key": "home", "kind": "menu" }]),
+        "a CORE parent is external"
+    );
+    let stub = w.stub.state.lock().unwrap();
+    assert_eq!(
+        stub.calls("GET forms/{id}"),
+        1,
+        "bodies are read by id, once each"
+    );
+}
+
+#[test]
+fn a_second_pull_with_no_remote_change_writes_nothing() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let before: Vec<String> = [
+        "plugin.json",
+        "forms/purchase_requisition.json",
+        "document-types/pr.json",
+    ]
+    .iter()
+    .map(|p| w.file(p))
+    .collect();
+    let out = w.run(&["pull", "--env", "dev", "--format", "json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["schema"], "kelir-studio/pull-report@1");
+    assert_eq!(report["manifestChanged"], false);
+    for d in report["definitions"].as_array().unwrap() {
+        assert_eq!(d["outcome"], "unchanged", "{d}");
+    }
+    let after: Vec<String> = [
+        "plugin.json",
+        "forms/purchase_requisition.json",
+        "document-types/pr.json",
+    ]
+    .iter()
+    .map(|p| w.file(p))
+    .collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn diff_is_clean_after_a_pull_and_names_a_local_change() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let out = w.run(&["diff", "--env", "dev", "--exit-code"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l == "= forms/purchase_requisition.json"),
+        "{stdout}"
+    );
+    let note = stdout
+        .lines()
+        .find(|l| l.starts_with("! forms/purchase_requisition.json"))
+        .expect(&stdout);
+    assert!(note.ends_with("  draft r6 is newer than live r5"), "{note}");
+
+    let path = w.app.path().join("forms/purchase_requisition.json");
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"Items\"", "\"Line items\"");
+    fs::write(&path, edited).unwrap();
+    let out = w.run(&["diff", "--env", "dev", "--exit-code"]);
+    assert_eq!(out.status.code(), Some(10));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("~ forms/purchase_requisition.json"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("(remote r5 PUBLISHED)"), "{stdout}");
+    assert!(
+        stdout.contains("~ /definition/components/1/label  \"Items\" → \"Line items\""),
+        "{stdout}"
+    );
+
+    let out = w.run(&[
+        "diff",
+        "--env",
+        "dev",
+        "--only",
+        "form/purchase_requisition",
+        "--unified",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "--exit-code was not given");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["schema"], "kelir-studio/diff@1");
+    assert_eq!(report["hasChanges"], true);
+    let def = &report["definitions"][0];
+    assert_eq!(def["state"], "differs");
+    assert_eq!(def["changes"][0]["op"], "replace");
+    let unified = def["unified"].as_str().unwrap();
+    assert!(unified.starts_with(
+        "--- remote/forms/purchase_requisition.json\n+++ local/forms/purchase_requisition.json\n"
+    ));
+    assert!(
+        unified
+            .lines()
+            .any(|l| l.starts_with('+') && l.ends_with("\"label\": \"Line items\"")),
+        "{unified}"
+    );
+    assert!(
+        unified
+            .lines()
+            .any(|l| l.starts_with('-') && l.ends_with("\"label\": \"Items\"")),
+        "{unified}"
+    );
+}
+
+#[test]
+fn diff_marks_a_file_that_is_not_remote() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    w.stub
+        .state
+        .lock()
+        .unwrap()
+        .menus
+        .retain(|m| m["menuKey"] != "procurement_my_requisitions");
+    let out = w.run(&["diff", "--env", "dev"]);
+    assert!(
+        text(&out.stdout).contains("+ menus/procurement_my_requisitions.json"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn prune_deletes_a_file_whose_definition_is_gone_and_otherwise_keeps_it() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    w.stub
+        .state
+        .lock()
+        .unwrap()
+        .menus
+        .retain(|m| m["menuKey"] != "procurement_my_requisitions");
+    let out = w.run(&["pull", "--env", "dev"]);
+    assert!(out.status.success());
+    assert!(
+        text(&out.stdout)
+            .contains("note: menus/procurement_my_requisitions.json is not live on dev; kept")
+    );
+    assert!(
+        w.app
+            .path()
+            .join("menus/procurement_my_requisitions.json")
+            .exists()
+    );
+
+    let out = w.run(&["pull", "--env", "dev", "--prune"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("  - menus/procurement_my_requisitions.json"));
+    assert!(
+        !w.app
+            .path()
+            .join("menus/procurement_my_requisitions.json")
+            .exists()
+    );
+    assert_eq!(
+        w.json_file("plugin.json")["definitions"]["menus"],
+        json!(["procurement"])
+    );
+}
+
+#[test]
+fn include_drafts_takes_the_newest_revision_and_dry_run_writes_nothing() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let before = w.file("forms/purchase_requisition.json");
+    let out = w.run(&[
+        "pull",
+        "--env",
+        "dev",
+        "--only",
+        "form/purchase_requisition",
+        "--include-drafts",
+        "--dry-run",
+    ]);
+    assert!(out.status.success());
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.starts_with("would pull 1 definition from dev"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("~ forms/purchase_requisition.json  r6 DRAFT"),
+        "{stdout}"
+    );
+    assert_eq!(w.file("forms/purchase_requisition.json"), before);
+
+    let out = w.run(&[
+        "pull",
+        "--env",
+        "dev",
+        "--only",
+        "form/purchase_requisition",
+        "--include-drafts",
+    ]);
+    assert!(out.status.success());
+    assert!(
+        w.file("forms/purchase_requisition.json")
+            .contains("\"label\": \"Line items\"")
+    );
+}
+
+#[test]
+fn a_reference_with_no_portable_key_refuses_the_whole_pull() {
+    let mut state = State::fixture();
+    for form in &mut state.forms {
+        form["entityId"] = json!("e-1");
+    }
+    let w = World::new(state);
+    let out = w.run(&["pull", "--env", "dev", "--from-document-type", "PR"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("error[KS-PULL-009]"), "{stderr}");
+    assert!(
+        stderr.contains("in forms/purchase_requisition.json#/entityId"),
+        "{stderr}"
+    );
+    assert!(
+        !w.app.path().join("document-types").exists(),
+        "nothing was written"
+    );
+    assert_eq!(w.json_file("plugin.json")["definitions"], json!({}));
+}
+
+#[test]
+fn the_version_gate_refuses_kelir_outside_1x_with_exit_7() {
+    for version in ["0.9.0", "2.0.0"] {
+        let mut state = State::fixture();
+        state.version = version.into();
+        let w = World::new(state);
+        let out = w.run(&["pull", "--env", "dev", "--format", "json"]);
+        assert_eq!(out.status.code(), Some(7), "for {version}");
+        let error: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(error["schema"], "kelir-studio/error@1");
+        assert_eq!(error["code"], "KS-ENV-007");
+        let stub = w.stub.state.lock().unwrap();
+        assert_eq!(stub.calls("GET forms"), 0, "no call after the gate refused");
+    }
+}
+
+#[test]
+fn credentials_kelir_refuses_exit_5() {
+    let w = World::new(State::fixture());
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kelir"));
+    let out = cmd
+        .current_dir(w.app.path())
+        .args(["pull", "--env", "dev"])
+        .env_remove("KELIR_TOKEN")
+        .env("KELIR_TOKEN_DEV", "not-a-token")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5));
+    assert!(
+        text(&out.stderr).contains("error[KS-AUTH-502]"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn usage_errors_exit_1() {
+    let w = World::new(State::fixture());
+    let out = w.run(&["pull"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("needs --env"));
+    let out = w.run(&["pull", "--env", "dev", "--only", "widget/x"]);
+    assert_eq!(out.status.code(), Some(1));
+    let out = w.run(&["diff", "--env", "nowhere"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("known: dev"));
+}
+
+#[test]
+fn whoami_names_the_user_target_and_read_grants() {
+    let w = World::new(State::fixture());
+    let out = w.run(&["whoami", "--env", "dev"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let first = stdout.lines().next().unwrap();
+    assert!(first.starts_with("dev  http://127.0.0.1:"), "{first}");
+    assert!(
+        first.ends_with("tenant ACME  Kelir 1.0.2 (a1b2c3d)"),
+        "{first}"
+    );
+    assert!(stdout.contains("user andi (via KELIR_TOKEN)"), "{stdout}");
+    assert!(stdout.contains("rad:form:read"), "{stdout}");
+    assert!(!stdout.contains("missing"), "{stdout}");
+}

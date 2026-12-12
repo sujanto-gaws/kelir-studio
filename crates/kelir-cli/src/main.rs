@@ -1,19 +1,624 @@
-//! The `kelir` command. Phase 0 ships `--version` and nothing else (plan §5).
+//! The `kelir` command (CLI Specification). Phase 1's API half: `init`,
+//! `login`, `logout`, `whoami`, `pull` and `diff` (plan S-15). `validate`
+//! waits for K1.
 
-use clap::Parser;
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use serde_json::{Value, json};
+use studio_core::auth::{AuthSource, Sessions};
+use studio_core::envs::{self, Environment};
+use studio_core::index::RemoteIndex;
+use studio_core::model::DefRef;
+use studio_core::pull::{self, Outcome, PullOptions, Scope};
+use studio_core::read::{self, DiffState};
+use studio_core::remote::{Client, KelirVersion};
+use studio_core::secret::Secret;
+use studio_core::workspace::{self, App, InitOptions, WriteOutcome};
+use studio_core::{KsError, Result};
 
 /// What `--version` reports (CLI Specification, global options). `kelir-schema`
-/// joins it with K1 in Phase 1.
+/// joins it with K1.
 const LONG_VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "\nKARF 1.0.0-draft\nKelir >=1.0.0 <2.0.0"
 );
 
+/// The read grants Phase 1's commands need (System Design §6).
+const READ_GRANTS: [&str; 5] = [
+    "rad:form:read",
+    "workflow:definition:read",
+    "document-type:read",
+    "rad:list:read",
+    "rad:menu:read",
+];
+
 /// Build Kelir applications as code.
 #[derive(Parser)]
 #[command(name = "kelir", version, long_version = LONG_VERSION)]
-struct Cli {}
+struct Cli {
+    /// App root; by default the nearest directory at or above here holding plugin.json
+    #[arg(long, global = true, env = "KELIR_ROOT")]
+    root: Option<PathBuf>,
 
-fn main() {
-    Cli::parse();
+    /// Target environment, from kelir.envs.json
+    #[arg(long, global = true, env = "KELIR_ENV")]
+    env: Option<String>,
+
+    /// Output format
+    #[arg(long, global = true, env = "KELIR_FORMAT", value_enum, default_value_t = Format::Text)]
+    format: Format,
+
+    /// Errors only
+    #[arg(short, long, global = true)]
+    quiet: bool,
+
+    /// Never prompt; a prompt that would be needed is an error (CI=true implies it)
+    #[arg(long, global = true)]
+    no_input: bool,
+
+    /// Skip TLS verification; refused unless the target is localhost
+    #[arg(long, global = true)]
+    insecure: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create an app skeleton: plugin.json, .gitattributes and .gitignore
+    Init {
+        /// Directory to create it in (default: here)
+        dir: Option<PathBuf>,
+        /// The app's plugin id
+        #[arg(long)]
+        id: String,
+        /// Human title (default: the id)
+        #[arg(long)]
+        name: Option<String>,
+        /// Publisher (default: `unknown`; set it before packaging)
+        #[arg(long)]
+        publisher: Option<String>,
+        #[arg(long, default_value = "FEATURE", value_parser = ["DOCUMENT_TYPE", "FEATURE"])]
+        category: String,
+        /// Write into a non-empty directory
+        #[arg(long)]
+        force: bool,
+    },
+    /// Log in interactively; keeps only the refresh token, in the OS keychain
+    Login {
+        /// Username (default: the environment's `account`, else a prompt)
+        #[arg(long)]
+        username: Option<String>,
+    },
+    /// Revoke the session at Kelir and delete the keychain entry
+    Logout,
+    /// Show the user, tenant, Kelir version and read grants
+    Whoami,
+    /// Fetch definitions from the tenant into canonical files
+    Pull {
+        /// Just this definition, as <kind>/<key> (repeatable)
+        #[arg(long, value_name = "KIND/KEY", conflicts_with = "from_document_type")]
+        only: Vec<String>,
+        /// Adopt a document type with its form, list, workflows and menus
+        #[arg(long, value_name = "TYPE_CODE")]
+        from_document_type: Option<String>,
+        /// Take the newest revision of any status, not the newest live one
+        #[arg(long)]
+        include_drafts: bool,
+        /// Delete files whose definition is not live remotely
+        #[arg(long)]
+        prune: bool,
+        /// Print what would change and write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Compare each definition's file with the tenant
+    Diff {
+        /// Just this definition, as <kind>/<key> (repeatable)
+        #[arg(long, value_name = "KIND/KEY")]
+        only: Vec<String>,
+        /// Show a unified diff of canonical bytes
+        #[arg(long)]
+        unified: bool,
+        /// Exit 10 when anything differs
+        #[arg(long)]
+        exit_code: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let format = cli.format;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("the async runtime starts");
+    match runtime.block_on(run(cli)) {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            report_error(&e, format);
+            ExitCode::from(e.exit_code())
+        }
+    }
+}
+
+fn report_error(e: &KsError, format: Format) {
+    match format {
+        Format::Json => println!("{}", e.to_json()),
+        Format::Text => {
+            let mut where_ = String::new();
+            if let Some(file) = &e.file {
+                where_ = format!(
+                    " in {file}{}",
+                    e.pointer
+                        .as_deref()
+                        .map(|p| format!("#{p}"))
+                        .unwrap_or_default()
+                );
+            }
+            eprintln!("error[{}]: {}{where_}", e.code, e.message);
+            if let Some(details) = e
+                .kelir
+                .as_ref()
+                .and_then(|k| k.get("details"))
+                .and_then(Value::as_array)
+            {
+                for d in details {
+                    let field = |f: &str| d.get(f).and_then(Value::as_str).unwrap_or("");
+                    eprintln!(
+                        "  {}: {} — {}",
+                        field("path"),
+                        field("code"),
+                        field("message")
+                    );
+                }
+            }
+            if let Some(hint) = &e.hint {
+                eprintln!("  hint: {hint}");
+            }
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<u8> {
+    let Some(command) = cli.command.as_ref() else {
+        return Err(
+            KsError::new("KS-USAGE-001", "no command given").with_hint("run `kelir --help`")
+        );
+    };
+    match command {
+        Command::Init {
+            dir,
+            id,
+            name,
+            publisher,
+            category,
+            force,
+        } => {
+            let dir = dir.clone().unwrap_or_else(|| PathBuf::from("."));
+            workspace::init(
+                &dir,
+                &InitOptions {
+                    plugin_id: id.clone(),
+                    name: name.clone(),
+                    publisher: publisher.clone(),
+                    category: category.clone(),
+                    force: *force,
+                },
+            )?;
+            say(
+                &cli,
+                &format!("created {id} in {}", dir.display()),
+                || json!({ "schema": "kelir-studio/init@1", "pluginId": id, "dir": dir.display().to_string() }),
+            );
+            Ok(0)
+        }
+        Command::Login { username } => login(&cli, username.as_deref()).await,
+        Command::Logout => logout(&cli).await,
+        Command::Whoami => whoami(&cli).await,
+        Command::Pull {
+            only,
+            from_document_type,
+            include_drafts,
+            prune,
+            dry_run,
+        } => {
+            let scope = match (from_document_type, only.is_empty()) {
+                (Some(code), _) => Scope::FromDocumentType(code.clone()),
+                (None, false) => Scope::Only(parse_refs(only)?),
+                (None, true) => Scope::Manifest,
+            };
+            let opts = PullOptions {
+                scope,
+                include_drafts: *include_drafts,
+                prune: *prune,
+                dry_run: *dry_run,
+            };
+            pull_command(&cli, &opts).await
+        }
+        Command::Diff {
+            only,
+            unified,
+            exit_code,
+        } => diff_command(&cli, only, *unified, *exit_code).await,
+    }
+}
+
+/// Human output to stdout, or the JSON document under `--format json`.
+fn say(cli: &Cli, text: &str, json: impl FnOnce() -> Value) {
+    match cli.format {
+        Format::Json => println!("{}", json()),
+        Format::Text if !cli.quiet => println!("{text}"),
+        Format::Text => {}
+    }
+}
+
+fn parse_refs(only: &[String]) -> Result<Vec<DefRef>> {
+    only.iter()
+        .map(|s| {
+            DefRef::parse(s).ok_or_else(|| {
+                KsError::new("KS-USAGE-006", format!("`{s}` is not <kind>/<key>"))
+                    .with_hint("kinds: form, workflow, document-type, list, menu")
+            })
+        })
+        .collect()
+}
+
+fn no_input(cli: &Cli) -> bool {
+    cli.no_input || std::env::var("CI").is_ok_and(|v| v == "true")
+}
+
+fn env_name(cli: &Cli) -> Result<&str> {
+    cli.env.as_deref().ok_or_else(|| {
+        KsError::new(
+            "KS-USAGE-001",
+            "this command needs --env <name> or KELIR_ENV",
+        )
+    })
+}
+
+/// The app, when there is one; commands that only need an environment run
+/// without it.
+fn find_app(cli: &Cli) -> Result<Option<App>> {
+    let start = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    match App::find(&start) {
+        Ok(app) => Ok(Some(app)),
+        Err(e) if e.code == "KS-USAGE-002" && cli.root.is_none() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn require_app(cli: &Cli) -> Result<App> {
+    let start = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    App::find(&start)
+}
+
+struct Target {
+    env: Environment,
+    client: Client,
+    version: KelirVersion,
+}
+
+/// The environment, a client, and the version gate before any other call
+/// (FR-ENV-006).
+async fn connect(cli: &Cli, app: Option<&App>) -> Result<Target> {
+    let name = env_name(cli)?;
+    let here = PathBuf::from(".");
+    let base: &Path = app.map(|a| a.root.as_path()).unwrap_or(&here);
+    let base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+    let env = envs::load(&base, name)?;
+    let client = Client::new(&env, cli.insecure)?;
+    let range = match app {
+        Some(app) => app.kelir_version()?,
+        None => None,
+    };
+    let version = client.gate(range.as_ref()).await?;
+    Ok(Target {
+        env,
+        client,
+        version,
+    })
+}
+
+async fn authenticated(cli: &Cli, app: Option<&App>) -> Result<(Target, AuthSource)> {
+    let mut target = connect(cli, app).await?;
+    let sessions = Sessions::system()?;
+    let source = sessions
+        .authenticate(&mut target.client, &target.env, &|name: &str| {
+            std::env::var(name).ok()
+        })
+        .await?;
+    Ok((target, source))
+}
+
+fn tenant_label(env: &Environment) -> String {
+    env.tenant
+        .as_ref()
+        .map(|t| format!(", tenant {t}"))
+        .unwrap_or_default()
+}
+
+async fn login(cli: &Cli, username: Option<&str>) -> Result<u8> {
+    let app = find_app(cli)?;
+    let mut target = connect(cli, app.as_ref()).await?;
+    let interactive = !no_input(cli) && std::io::stdin().is_terminal();
+    let username = match username
+        .map(str::to_string)
+        .or_else(|| target.env.account.clone())
+    {
+        Some(u) => u,
+        None if interactive => prompt("username: ")?,
+        None => {
+            return Err(
+                KsError::new("KS-USAGE-007", "a username is needed and prompting is off")
+                    .with_hint("pass --username, or set `account` for the environment"),
+            );
+        }
+    };
+    if !interactive {
+        return Err(KsError::new(
+            "KS-USAGE-007",
+            "`kelir login` reads the password from a terminal, and none is attached",
+        )
+        .with_hint("in CI, set KELIR_USERNAME and KELIR_PASSWORD, or a token (K2)"));
+    }
+    let password =
+        rpassword::prompt_password(format!("password for {username}@{}: ", target.env.name))
+            .map(Secret::new)
+            .map_err(|e| KsError::new("KS-USAGE-007", format!("cannot read the password: {e}")))?;
+    let sessions = Sessions::system()?;
+    sessions
+        .login(&mut target.client, &target.env, &username, &password)
+        .await?;
+    say(
+        cli,
+        &format!(
+            "logged in to {} as {username}{} (Kelir {})",
+            target.env.name,
+            tenant_label(&target.env),
+            target.version.label()
+        ),
+        || json!({ "schema": "kelir-studio/login@1", "env": target.env.name, "username": username }),
+    );
+    Ok(0)
+}
+
+fn prompt(label: &str) -> Result<String> {
+    eprint!("{label}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| KsError::new("KS-USAGE-007", format!("cannot read input: {e}")))?;
+    Ok(line.trim().to_string())
+}
+
+async fn logout(cli: &Cli) -> Result<u8> {
+    let name = env_name(cli)?;
+    let app = find_app(cli)?;
+    let here = PathBuf::from(".");
+    let base = app.as_ref().map(|a| a.root.clone()).unwrap_or(here);
+    let env = envs::load(&base.canonicalize().unwrap_or(base), name)?;
+    // No version gate: logout succeeds even if the instance is unreachable.
+    let client = Client::new(&env, cli.insecure)?;
+    let outcome = Sessions::system()?.logout(&client, &env).await?;
+    if let Some(warning) = &outcome.warning {
+        eprintln!("warning: {warning}");
+    }
+    let text = if outcome.had_session {
+        format!("logged out of {}", env.name)
+    } else {
+        format!("not logged in to {}; nothing to do", env.name)
+    };
+    say(
+        cli,
+        &text,
+        || json!({ "schema": "kelir-studio/logout@1", "env": env.name, "hadSession": outcome.had_session }),
+    );
+    Ok(0)
+}
+
+async fn whoami(cli: &Cli) -> Result<u8> {
+    let app = find_app(cli)?;
+    let (target, source) = authenticated(cli, app.as_ref()).await?;
+    let me = target.client.get("/auth/me").await?;
+    let username = me
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let permissions: Vec<String> = me
+        .get("permissions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect();
+    let relevant: Vec<&String> = permissions
+        .iter()
+        .filter(|p| {
+            ["rad:", "workflow:definition:", "document-type:"]
+                .iter()
+                .any(|s| p.starts_with(s))
+        })
+        .collect();
+    let missing: Vec<&str> = READ_GRANTS
+        .iter()
+        .copied()
+        .filter(|g| !permissions.iter().any(|p| p == g))
+        .collect();
+    let mut text = format!(
+        "{}  {}  tenant {}  Kelir {}\nuser {username} ({})\ngrants  {}",
+        target.env.name,
+        target.env.base_url.as_str().trim_end_matches('/'),
+        target.env.tenant.as_deref().unwrap_or("-"),
+        target.version.label(),
+        source.describe(),
+        if relevant.is_empty() {
+            "none".to_string()
+        } else {
+            relevant
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+    );
+    if !missing.is_empty() {
+        text.push_str(&format!(
+            "\nmissing  {}  (pull and diff need them)",
+            missing.join(" ")
+        ));
+    }
+    say(cli, &text, || {
+        json!({ "schema": "kelir-studio/whoami@1", "env": target.env.name,
+                "baseUrl": target.env.base_url.as_str(), "tenant": target.env.tenant,
+                "kelirVersion": target.version.version.to_string(), "username": username,
+                "permissions": permissions, "missing": missing })
+    });
+    Ok(0)
+}
+
+async fn pull_command(cli: &Cli, opts: &PullOptions) -> Result<u8> {
+    let mut app = require_app(cli)?;
+    let (target, _) = authenticated(cli, Some(&app)).await?;
+    let index = RemoteIndex::load(&target.client).await?;
+    let report = pull::pull(&mut app, &target.client, &index, opts).await?;
+
+    if cli.format == Format::Json {
+        let defs: Vec<Value> = report
+            .defs
+            .iter()
+            .map(|d| {
+                json!({ "kind": d.r.kind.name(), "key": d.r.key, "path": d.r.path(),
+                        "outcome": d.outcome.name(), "remote": d.label })
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({ "schema": "kelir-studio/pull-report@1", "env": target.env.name,
+                    "tenant": target.env.tenant, "kelirVersion": target.version.version.to_string(),
+                    "dryRun": opts.dry_run, "definitions": defs, "notes": report.notes,
+                    "manifestChanged": report.manifest != WriteOutcome::Unchanged })
+        );
+        return Ok(0);
+    }
+    if cli.quiet {
+        return Ok(0);
+    }
+    let verb = if opts.dry_run { "would pull" } else { "pulled" };
+    let n = report.fetched();
+    println!(
+        "{verb} {n} definition{} from {} (Kelir {}{})",
+        if n == 1 { "" } else { "s" },
+        target.env.name,
+        target.version.version,
+        tenant_label(&target.env)
+    );
+    let width = report
+        .defs
+        .iter()
+        .map(|d| d.r.path().len())
+        .max()
+        .unwrap_or(0);
+    for d in &report.defs {
+        let sign = match d.outcome {
+            Outcome::Created => '+',
+            Outcome::Changed => '~',
+            Outcome::Pruned => '-',
+            _ => continue,
+        };
+        let label = d.label.as_deref().unwrap_or("");
+        let line = format!("  {sign} {:width$}  {label}", d.r.path());
+        println!("{}", line.trim_end());
+    }
+    if report.manifest != WriteOutcome::Unchanged {
+        println!("  ~ plugin.json");
+    }
+    let unchanged = report
+        .defs
+        .iter()
+        .filter(|d| d.outcome == Outcome::Unchanged)
+        .count();
+    if unchanged > 0 {
+        println!("  {unchanged} unchanged");
+    }
+    for note in &report.notes {
+        println!("note: {note}");
+    }
+    Ok(0)
+}
+
+async fn diff_command(cli: &Cli, only: &[String], unified: bool, exit_code: bool) -> Result<u8> {
+    let app = require_app(cli)?;
+    let refs: Vec<DefRef> = if only.is_empty() {
+        app.definitions()?.into_iter().collect()
+    } else {
+        parse_refs(only)?
+    };
+    let (target, _) = authenticated(cli, Some(&app)).await?;
+    let index = RemoteIndex::load(&target.client).await?;
+    let remotes = read::fetch(&target.client, &index, &refs, false).await?;
+    let diffs = read::compare(&app, remotes)?;
+    let changed = diffs.iter().any(|d| d.state.is_change());
+
+    if cli.format == Format::Json {
+        let defs: Vec<Value> = diffs
+            .iter()
+            .map(|d| {
+                let mut v = json!({ "kind": d.r.kind.name(), "key": d.r.key, "path": d.r.path(),
+                                    "state": d.state.name(), "remote": d.remote_label,
+                                    "changes": d.changes, "notes": d.notes });
+                if unified && let Some(u) = &d.unified {
+                    v["unified"] = json!(u);
+                }
+                v
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({ "schema": "kelir-studio/diff@1", "env": target.env.name, "tenant": target.env.tenant,
+                    "kelirVersion": target.version.version.to_string(), "hasChanges": changed,
+                    "definitions": defs })
+        );
+    } else if !cli.quiet {
+        let width = diffs.iter().map(|d| d.r.path().len()).max().unwrap_or(0);
+        for d in &diffs {
+            let remote = d
+                .remote_label
+                .as_ref()
+                .filter(|_| d.state == DiffState::Differs)
+                .map(|l| format!("(remote {l})"))
+                .unwrap_or_default();
+            let line = format!("{} {:width$}  {remote}", d.state.sign(), d.r.path());
+            println!("{}", line.trim_end());
+            if unified {
+                if let Some(u) = &d.unified {
+                    for line in u.lines() {
+                        println!("    {line}");
+                    }
+                }
+            } else {
+                let pw = d.changes.iter().map(|c| c.path.len()).max().unwrap_or(0);
+                for c in &d.changes {
+                    println!("    {} {:pw$}  {}", c.op.sign(), c.path, c.summary);
+                }
+            }
+            for note in &d.notes {
+                println!("! {:width$}  {note}", d.r.path());
+            }
+        }
+    }
+    Ok(if exit_code && changed { 10 } else { 0 })
 }

@@ -10,4 +10,12 @@ name = "kelir"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
+rpassword = "7.5.5"
+serde_json = "1.0.157"
+studio-core = { version = "0.0.0", path = "../studio-core" }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+kelir-stub = { path = "../kelir-stub" }
+tempfile = "3.27.0"

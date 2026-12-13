@@ -57,6 +57,24 @@ pub async fn fetch(
         .await
 }
 
+/// Like [`fetch`], but each definition's read stands alone: one refusal
+/// does not stop the others.
+pub async fn fetch_settled(
+    client: &Client,
+    index: &RemoteIndex,
+    refs: &[DefRef],
+    include_drafts: bool,
+) -> Vec<(DefRef, Result<Remote>)> {
+    stream::iter(refs.iter().cloned())
+        .map(|r| async move {
+            let result = fetch_one(client, index, r.clone(), include_drafts).await;
+            (r, result)
+        })
+        .buffered(PARALLEL_READS)
+        .collect()
+        .await
+}
+
 async fn fetch_one(
     client: &Client,
     index: &RemoteIndex,

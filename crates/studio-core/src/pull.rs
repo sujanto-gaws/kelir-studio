@@ -24,6 +24,13 @@ pub enum Scope {
     /// Adopt: the document type, its form, list and workflows, and the menus
     /// whose `routePath` opens its list (FR-PULL-006).
     FromDocumentType(String),
+    /// The app is exactly these definitions, with these externals: one the
+    /// app holds outside them is kept and noted, or removed with `--prune`.
+    /// `pull --all` gives each backup folder its own.
+    Exactly {
+        refs: Vec<DefRef>,
+        externals: BTreeSet<DefRef>,
+    },
 }
 
 pub struct PullOptions {
@@ -31,6 +38,9 @@ pub struct PullOptions {
     pub include_drafts: bool,
     pub prune: bool,
     pub dry_run: bool,
+    /// Write what can be written and report each refusal (`KS-PULL-*`),
+    /// rather than refuse the whole pull. `pull --all`'s `unassigned/` uses it.
+    pub skip_refused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +54,8 @@ pub enum Outcome {
     Pruned,
     /// Present remotely but not the app's, such as a CORE menu.
     Skipped,
+    /// Refused under `skip_refused`; the reason is in `PullReport::refused`.
+    Refused,
 }
 
 impl Outcome {
@@ -55,6 +67,7 @@ impl Outcome {
             Outcome::Missing => "missing",
             Outcome::Pruned => "pruned",
             Outcome::Skipped => "skipped",
+            Outcome::Refused => "refused",
         }
     }
 }
@@ -71,6 +84,8 @@ pub struct PullReport {
     pub defs: Vec<Pulled>,
     pub notes: Vec<String>,
     pub manifest: WriteOutcome,
+    /// Under `skip_refused`, why each `Refused` definition was.
+    pub refused: Vec<KsError>,
 }
 
 impl PullReport {
@@ -97,13 +112,41 @@ pub async fn pull(
     let (refs, externals) = match &opts.scope {
         Scope::Manifest => (owned.iter().cloned().collect::<Vec<_>>(), BTreeSet::new()),
         Scope::Only(refs) => (refs.clone(), BTreeSet::new()),
-        Scope::FromDocumentType(code) => adopt(client, index, code).await?,
+        Scope::FromDocumentType(code) => adoption(client, index, code).await?,
+        Scope::Exactly { refs, externals } => (refs.clone(), externals.clone()),
     };
-    let remotes = read::fetch(client, index, &refs, opts.include_drafts).await?;
+    let mut refused = Vec::new();
+    let mut plan = Vec::new();
+    let remotes = if opts.skip_refused {
+        let mut remotes = Vec::new();
+        for (r, result) in read::fetch_settled(client, index, &refs, opts.include_drafts).await {
+            match result {
+                Ok(remote) => remotes.push(remote),
+                Err(e) if is_refusal(&e) => {
+                    let e = if e.file.is_some() {
+                        e
+                    } else {
+                        e.with_file(r.path())
+                    };
+                    refused.push(e);
+                    plan.push((r, Found::Refused));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        remotes
+    } else {
+        read::fetch(client, index, &refs, opts.include_drafts).await?
+    };
+    if let Scope::Exactly { refs, .. } = &opts.scope {
+        let scope: BTreeSet<&DefRef> = refs.iter().collect();
+        for r in owned.iter().filter(|r| !scope.contains(r)) {
+            plan.push((r.clone(), Found::OutOfScope));
+        }
+    }
 
     let mut defs = owned.clone();
     let mut notes = Vec::new();
-    let mut plan = Vec::new();
     for remote in remotes {
         let r = remote.r;
         match remote.state {
@@ -152,6 +195,20 @@ pub async fn pull(
                 continue;
             }
             Found::NotTheApps => Outcome::Skipped,
+            Found::Refused => Outcome::Refused,
+            Found::OutOfScope if opts.prune => {
+                app.remove_definition(&r, opts.dry_run)?;
+                defs.remove(&r);
+                Outcome::Pruned
+            }
+            Found::OutOfScope => {
+                notes.push(format!(
+                    "{} is no longer part of this app on {}; kept (--prune removes it)",
+                    r.path(),
+                    client.env_name()
+                ));
+                Outcome::Missing
+            }
             Found::NotLive if opts.prune && owned.contains(&r) => {
                 app.remove_definition(&r, opts.dry_run)?;
                 defs.remove(&r);
@@ -182,13 +239,22 @@ pub async fn pull(
         defs: out,
         notes,
         manifest,
+        refused,
     })
+}
+
+/// A refusal about one definition, as opposed to a failure of the
+/// connection, the credentials or the server.
+pub fn is_refusal(e: &KsError) -> bool {
+    e.code.starts_with("KS-PULL-") || e.code.starts_with("KS-WSP-")
 }
 
 enum Found {
     Write(Value, String),
     NotTheApps,
     NotLive,
+    Refused,
+    OutOfScope,
 }
 
 /// KARF R-4: two keys of one kind that differ only by case cannot share a folder.
@@ -211,7 +277,7 @@ fn check_case_collisions(defs: &BTreeSet<DefRef>) -> Result<()> {
 
 /// FR-PULL-006: what adopting a document type brings, and the menus above its
 /// own that are not the app's (as externals).
-async fn adopt(
+pub async fn adoption(
     client: &Client,
     index: &RemoteIndex,
     code: &str,
@@ -316,6 +382,6 @@ async fn adopt(
     Ok((refs, externals))
 }
 
-fn is_config(menu: &Value) -> bool {
+pub(crate) fn is_config(menu: &Value) -> bool {
     menu.get("source").and_then(Value::as_str) == Some("CONFIG")
 }

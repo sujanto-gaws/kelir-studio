@@ -4,6 +4,7 @@
 //! and PMS rules wait for K1's `kelir-schema`.
 
 pub mod auth;
+pub mod backup;
 pub mod canonical;
 pub mod diff;
 pub mod envs;

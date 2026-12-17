@@ -44,6 +44,7 @@ impl World {
                 },
                 account: None,
                 last_apply: BTreeMap::new(),
+                refused: BTreeMap::new(),
             },
             PlanOptions::default(),
         )

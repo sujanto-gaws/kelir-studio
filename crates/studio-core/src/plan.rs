@@ -3,6 +3,11 @@
 //! [`read`] takes the facts from the tenant; [`build`] decides from those
 //! facts and the files alone, so the decision table is tested without a server.
 
+mod checks;
+pub mod file;
+
+pub use checks::require_dry_run;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
@@ -145,6 +150,8 @@ pub struct Facts {
     pub account: Option<String>,
     /// Digests of what the last apply here wrote (a local hint, System Design §8.4).
     pub last_apply: BTreeMap<DefRef, String>,
+    /// What the tenant checks refuse, found on a first pass ([`make`]).
+    pub refused: BTreeMap<DefRef, Vec<Blocked>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -234,6 +241,9 @@ pub struct Blocked {
     pub pointer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Kelir's own rule code, when Kelir is what would refuse.
+    #[serde(rename = "kelirCode", skip_serializing_if = "Option::is_none")]
+    pub kelir_code: Option<String>,
 }
 
 fn ref_json<S: serde::Serializer>(r: &DefRef, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -269,7 +279,15 @@ impl Plan {
             reason,
             pointer: None,
             hint: hint.map(str::to_string),
+            kelir_code: None,
         });
+    }
+
+    /// Adds what the tenant checks refused; `false` when they refused nothing.
+    fn refuse(&mut self, facts: &Facts, r: &DefRef) -> bool {
+        let of = facts.refused.get(r);
+        self.blocked.extend(of.into_iter().flatten().cloned());
+        of.is_some()
     }
 
     fn is_blocked(&self, r: &DefRef) -> bool {
@@ -438,6 +456,26 @@ fn text(v: &Value, name: &str) -> Option<String> {
     v.get(name).and_then(Value::as_str).map(str::to_string)
 }
 
+/// The plan, after the checks only the tenant can answer. What they refuse is
+/// decided again as blocked, so nothing that depends on it counts on it.
+pub async fn make(
+    client: &Client,
+    mut facts: Facts,
+    opts: &PlanOptions,
+    verify: bool,
+) -> Result<Plan> {
+    let plan = build(&facts, opts);
+    let found = checks::run(client, &plan, &facts, verify).await?;
+    let mut plan = if found.refused.is_empty() {
+        plan
+    } else {
+        facts.refused = found.refused;
+        build(&facts, opts)
+    };
+    plan.warnings.extend(found.warnings);
+    Ok(plan)
+}
+
 /// System Design §8.2.
 pub fn build(facts: &Facts, opts: &PlanOptions) -> Plan {
     let mut plan = Plan::default();
@@ -499,6 +537,7 @@ fn block_error(plan: &mut Plan, r: &DefRef, e: &KsError) {
         reason: e.message.clone(),
         pointer: e.pointer.clone(),
         hint: e.hint.clone(),
+        kelir_code: None,
     });
 }
 
@@ -572,6 +611,9 @@ fn versioned(
             }
         }
     }
+    if plan.refuse(facts, r) {
+        return;
+    }
     if older_drafts > 0 {
         plan.warnings.push(format!(
             "{r}: {older_drafts} older draft{} left alone",
@@ -630,6 +672,7 @@ fn versioned(
             reason: "Kelir cannot remove a workflow's `description`".into(),
             pointer: Some("/description".into()),
             hint: Some("write \"\" to empty it, or restore the text".into()),
+            kelir_code: None,
         });
         return;
     }
@@ -779,10 +822,11 @@ fn in_place(
                 ),
                 pointer: Some(pointer.clone()),
                 hint: (!external).then(|| "plan it too, or publish it first".to_string()),
+                kelir_code: None,
             });
         }
     }
-    if plan.is_blocked(r) {
+    if plan.is_blocked(r) || plan.refuse(facts, r) {
         return;
     }
 

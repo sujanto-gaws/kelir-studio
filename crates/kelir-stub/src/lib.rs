@@ -39,6 +39,22 @@ pub struct State {
     pub access_tokens: HashSet<String>,
     /// Calls by route, `"POST /auth/refresh"` and so on.
     pub calls: HashMap<String, usize>,
+    /// What `GET /auth/me` grants.
+    pub permissions: Vec<String>,
+    pub roles: Vec<String>,
+    pub departments: Vec<String>,
+    /// User ids `GET /identity/users/{id}` knows, besides the caller's.
+    pub user_ids: Vec<String>,
+    /// Whether definition writes know `?dryRun=true`. `v1.0.0` does not, and
+    /// there the stub, like it, stores the write.
+    pub dry_run: bool,
+    /// Whether the OpenAPI document says so; set apart from `dry_run` only to
+    /// test a target that is wrong about itself.
+    pub dry_run_documented: bool,
+    /// Keys whose revisions were all deleted: Kelir answers a create with 409.
+    pub retired_keys: Vec<String>,
+    /// Details a save is refused with, for every save.
+    pub refuse_saves: Option<Value>,
     issued: usize,
 }
 
@@ -49,6 +65,15 @@ impl State {
             version: "1.0.2".into(),
             users: vec![(Some("ACME".into()), "andi".into(), "secret".into())],
             multi_tenant: true,
+            permissions: [
+                "rad:form:read",
+                "workflow:definition:read",
+                "document-type:read",
+                "rad:list:read",
+                "rad:menu:read",
+            ]
+            .map(String::from)
+            .to_vec(),
             ..State::default()
         };
         let form = |id: &str, revision: i64, status: &str, label: &str| {
@@ -199,25 +224,49 @@ fn router(state: Shared) -> Router {
     Router::new()
         .route("/version", get(version))
         .route("/deployment", get(deployment))
+        .route("/api/docs/openapi.json", get(open_api))
+        .route("/api/v1/identity/roles", get(roles))
+        .route("/api/v1/identity/users/{id}", get(user))
+        .route("/api/v1/organization/departments", get(departments))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/refresh", post(refresh))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/me", get(me))
         .route(
             "/api/v1/rad/forms",
-            get(|s, h, q| listing(s, h, q, Coll::Forms)),
+            get(|s, h, q| listing(s, h, q, Coll::Forms))
+                .post(|s, h, q, b| save(s, h, q, b, Coll::Forms, None, true)),
         )
         .route(
             "/api/v1/rad/forms/{id}",
-            get(|s, h, p| one(s, h, p, Coll::Forms)),
+            get(|s, h, p| one(s, h, p, Coll::Forms)).put(|s, h, Path(id): Path<String>, q, b| {
+                save(s, h, q, b, Coll::Forms, Some(id), false)
+            }),
+        )
+        .route(
+            "/api/v1/rad/forms/{id}/revisions",
+            post(|s, h, Path(id): Path<String>, q, b| {
+                save(s, h, q, b, Coll::Forms, Some(id), true)
+            }),
         )
         .route(
             "/api/v1/workflow/definitions",
-            get(|s, h, q| listing(s, h, q, Coll::Workflows)),
+            get(|s, h, q| listing(s, h, q, Coll::Workflows))
+                .post(|s, h, q, b| save(s, h, q, b, Coll::Workflows, None, true)),
         )
         .route(
             "/api/v1/workflow/definitions/{id}",
-            get(|s, h, p| one(s, h, p, Coll::Workflows)),
+            get(|s, h, p| one(s, h, p, Coll::Workflows)).put(
+                |s, h, Path(id): Path<String>, q, b| {
+                    save(s, h, q, b, Coll::Workflows, Some(id), false)
+                },
+            ),
+        )
+        .route(
+            "/api/v1/workflow/definitions/{id}/revisions",
+            post(|s, h, Path(id): Path<String>, q, b| {
+                save(s, h, q, b, Coll::Workflows, Some(id), true)
+            }),
         )
         .route(
             "/api/v1/rad/lists",
@@ -388,8 +437,7 @@ async fn me(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
     ok(
         json!({ "id": "u-1", "username": "andi", "displayName": "Andi", "email": "andi@example.com",
                "roles": ["DEVELOPER"],
-               "permissions": ["rad:form:read", "workflow:definition:read", "document-type:read",
-                               "rad:list:read", "rad:menu:read"] }),
+               "permissions": s.permissions }),
     )
 }
 
@@ -410,6 +458,16 @@ impl Coll {
             Coll::Lists => &s.lists,
             Coll::Types => &s.document_types,
             Coll::Menus => &s.menus,
+        }
+    }
+
+    fn rows_mut(self, s: &mut State) -> &mut Vec<Value> {
+        match self {
+            Coll::Forms => &mut s.forms,
+            Coll::Workflows => &mut s.workflows,
+            Coll::Lists => &mut s.lists,
+            Coll::Types => &mut s.document_types,
+            Coll::Menus => &mut s.menus,
         }
     }
 
@@ -490,6 +548,180 @@ async fn listing(
     axum::Json(json!({ "success": true, "data": data,
                        "meta": { "page": page, "pageSize": size, "total": total } }))
     .into_response()
+}
+
+async fn open_api(AxState(s): AxState<Shared>) -> Response {
+    let s = s.lock().unwrap();
+    let write = || {
+        if s.dry_run_documented {
+            json!({ "parameters": [ { "name": "dryRun", "in": "query", "required": false } ] })
+        } else {
+            json!({})
+        }
+    };
+    let mut paths = serde_json::Map::new();
+    for base in ["/api/v1/rad/forms", "/api/v1/workflow/definitions"] {
+        paths.insert(base.into(), json!({ "get": {}, "post": write() }));
+        paths.insert(
+            format!("{base}/{{id}}"),
+            json!({ "get": {}, "put": write() }),
+        );
+        paths.insert(
+            format!("{base}/{{id}}/revisions"),
+            json!({ "post": write() }),
+        );
+    }
+    axum::Json(json!({ "openapi": "3.1.0", "paths": paths })).into_response()
+}
+
+fn codes(s: &State, headers: &HeaderMap, of: &[String], field: &str) -> Response {
+    if !authorised(s, headers) {
+        return unauthorised();
+    }
+    let data: Vec<Value> = of.iter().map(|code| json!({ field: code })).collect();
+    axum::Json(json!({ "success": true, "data": data,
+                       "meta": { "page": 1, "pageSize": 100, "total": of.len() } }))
+    .into_response()
+}
+
+async fn roles(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
+    let mut s = s.lock().unwrap();
+    count(&mut s, "GET /identity/roles");
+    codes(&s, &headers, &s.roles, "roleCode")
+}
+
+async fn departments(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
+    let s = s.lock().unwrap();
+    codes(&s, &headers, &s.departments, "departmentCode")
+}
+
+async fn user(AxState(s): AxState<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let s = s.lock().unwrap();
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    if s.user_ids.contains(&id) {
+        return ok(json!({ "id": id }));
+    }
+    refuse(
+        StatusCode::NOT_FOUND,
+        "NOT_FOUND",
+        "User not found",
+        json!([]),
+    )
+}
+
+/// A form or workflow write: a create, a draft's update, or (`id` and `adds`)
+/// a new revision. Stored unless the target knows `?dryRun=true`.
+async fn save(
+    AxState(s): AxState<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    axum::Json(body): axum::Json<Value>,
+    coll: Coll,
+    id: Option<String>,
+    adds: bool,
+) -> Response {
+    let mut s = s.lock().unwrap();
+    let dry = q.get("dryRun").is_some_and(|v| v == "true");
+    let what = match (&id, adds) {
+        (None, _) => "create",
+        (_, true) => "revise",
+        (_, false) => "update",
+    };
+    let mark = if dry { " (dry)" } else { "" };
+    count(&mut s, &format!("{what} {}{mark}", coll.name()));
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    let (key, number) = match coll {
+        Coll::Forms => ("formKey", "revision"),
+        _ => ("workflowKey", "version"),
+    };
+    // `deny_unknown_fields`: only a create takes the key.
+    if id.is_some() == body.get(key).is_some() {
+        return refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Validation failed",
+            json!([ { "path": key, "rule": "unknown", "code": "UNKNOWN_FIELD",
+                      "message": "unexpected or missing key" } ]),
+        );
+    }
+    let base = match &id {
+        None => None,
+        Some(id) => match coll.rows(&s).iter().find(|r| r["id"] == id.as_str()) {
+            Some(row) => Some(row.clone()),
+            None => return refuse(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found", json!([])),
+        },
+    };
+    let name = body
+        .get(key)
+        .or(base.as_ref().map(|b| &b[key]))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let newest = coll
+        .rows(&s)
+        .iter()
+        .filter(|r| r[key] == name.as_str())
+        .filter_map(|r| r[number].as_i64())
+        .max();
+    if id.is_none() && (newest.is_some() || s.retired_keys.contains(&name)) {
+        return refuse(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            &format!("`{name}` already exists"),
+            json!([]),
+        );
+    }
+    if let Some(details) = s.refuse_saves.clone() {
+        return refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Validation failed",
+            details,
+        );
+    }
+    if dry && s.dry_run {
+        let dead: Vec<Value> = body["definition"]["transitions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, t)| Some((i, t["allowedBy"].as_str()?.strip_prefix("ROLE:")?)))
+            .filter(|(_, role)| !s.roles.iter().any(|r| r == role))
+            .map(|(i, role)| {
+                json!({ "path": format!("definition.transitions.{i}.allowedBy"), "rule": "liveRole",
+                        "code": "ROLE_NOT_LIVE", "message": format!("`{role}` is not a live role") })
+            })
+            .collect();
+        return ok(
+            json!({ "valid": true, "publishable": dead.is_empty(), "publishDetails": dead }),
+        );
+    }
+    let mut row = base.unwrap_or_else(|| json!({ key: name }));
+    for (field, value) in body.as_object().into_iter().flatten() {
+        row[field] = value.clone();
+    }
+    if adds {
+        row["id"] = json!(format!("{}-{}", coll.name(), coll.rows(&s).len() + 1));
+        row[number] = json!(newest.unwrap_or(0) + 1);
+        row["status"] = json!("DRAFT");
+        row["publishedBy"] = Value::Null;
+        coll.rows_mut(&mut s).push(row.clone());
+        return (
+            StatusCode::CREATED,
+            axum::Json(json!({ "success": true, "data": row })),
+        )
+            .into_response();
+    }
+    for r in coll.rows_mut(&mut s) {
+        if r["id"] == row["id"] {
+            *r = row.clone();
+        }
+    }
+    ok(row)
 }
 
 async fn one(

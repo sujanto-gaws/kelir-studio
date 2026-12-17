@@ -183,6 +183,12 @@ enum Command {
         /// Plan over drafts that were not written from this workspace
         #[arg(long)]
         replace_drafts: bool,
+        /// Have Kelir check every form and workflow write without storing it
+        #[arg(long)]
+        verify: bool,
+        /// Save the plan as JSON
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
 }
 
@@ -332,10 +338,14 @@ async fn run(cli: Cli) -> Result<u8> {
             adopt,
             replace_drifted,
             replace_drafts,
+            verify,
+            out,
         } => {
             let args = plan::Args {
                 only,
                 detailed_exitcode: *detailed_exitcode,
+                verify: *verify,
+                out: out.as_deref(),
                 opts: PlanOptions {
                     adopt: *adopt,
                     replace_drifted: *replace_drifted,

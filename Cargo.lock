@@ -1484,6 +1484,7 @@ name = "kelir-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "jsonschema",
  "kelir-stub",
  "rpassword",
  "serde_json",
@@ -2584,6 +2585,7 @@ name = "studio-core"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "chrono",
  "dirs",
  "futures",
  "kelir-schema",

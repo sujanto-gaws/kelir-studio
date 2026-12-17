@@ -226,6 +226,23 @@ fn drop_null_members(value: Value) -> Value {
     }
 }
 
+/// A form's or workflow's file as the body of its write (System Design §5.3).
+/// The key is sent only to create one: Kelir's other writes refuse it, because
+/// a key never changes. The other kinds come with `publish`, which writes them.
+pub fn to_request(kind: Kind, file: &Value, create: bool) -> Value {
+    let names: &[&str] = match kind {
+        Kind::Form => &["formKey", "title", "definition"],
+        _ => &["workflowKey", "name", "description", "definition"],
+    };
+    let names = if create { names } else { &names[1..] };
+    Value::Object(
+        names
+            .iter()
+            .filter_map(|name| Some((name.to_string(), file.get(*name)?.clone())))
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

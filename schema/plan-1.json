@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "kelir-studio/plan@1",
+  "description": "A saved plan, from `kelir plan --out` or `kelir plan --format json` (System Design §8.5). It names what would change. It never carries a request body, a token or a password.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "createdAt", "cli", "app", "target", "workspaceDigest", "phases", "noOp", "blocked", "warnings", "summary"],
+  "properties": {
+    "schema": { "const": "kelir-studio/plan@1" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "cli": { "description": "The version of the CLI that planned.", "type": "string" },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pluginId"],
+      "properties": {
+        "pluginId": { "type": "string" },
+        "version": { "type": "string" },
+        "commit": { "description": "The app folder's git commit; absent outside git.", "type": "string" },
+        "dirty": { "description": "Whether the app folder differed from that commit.", "type": "boolean" }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["env", "baseUrl", "kelirVersion", "account"],
+      "properties": {
+        "env": { "type": "string" },
+        "baseUrl": { "type": "string", "format": "uri" },
+        "tenant": { "type": "string" },
+        "kelirVersion": { "type": "string" },
+        "account": { "description": "The username that planned.", "type": "string" }
+      }
+    },
+    "workspaceDigest": { "$ref": "#/$defs/digest" },
+    "phases": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apply", "publish"],
+      "properties": {
+        "apply": { "description": "Drafts, invisible to users.", "type": "array", "items": { "$ref": "#/$defs/action" } },
+        "publish": { "description": "What goes live.", "type": "array", "items": { "$ref": "#/$defs/action" } }
+      }
+    },
+    "noOp": { "type": "array", "items": { "$ref": "#/$defs/ref" } },
+    "blocked": { "type": "array", "items": { "$ref": "#/$defs/blocked" } },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "summary": {
+      "description": "How many of each action, and how many definitions are unchanged or blocked.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["create", "revise", "update-draft", "go-live", "update", "rebind", "numbering", "no-op", "blocked"],
+      "properties": {
+        "create": { "$ref": "#/$defs/count" },
+        "revise": { "$ref": "#/$defs/count" },
+        "update-draft": { "$ref": "#/$defs/count" },
+        "go-live": { "$ref": "#/$defs/count" },
+        "update": { "$ref": "#/$defs/count" },
+        "rebind": { "$ref": "#/$defs/count" },
+        "numbering": { "$ref": "#/$defs/count" },
+        "no-op": { "$ref": "#/$defs/count" },
+        "blocked": { "$ref": "#/$defs/count" }
+      }
+    }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "key"],
+      "properties": {
+        "kind": { "enum": ["form", "workflow", "document-type", "list", "menu"] },
+        "key": { "type": "string" }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "action", "ref", "desiredDigest", "detail", "changes", "after"],
+      "properties": {
+        "seq": { "description": "Its place in the run, across both phases.", "type": "integer", "minimum": 1 },
+        "action": { "enum": ["create", "revise", "update-draft", "go-live", "update", "rebind", "numbering"] },
+        "ref": { "$ref": "#/$defs/ref" },
+        "pin": { "$ref": "#/$defs/pin" },
+        "desiredDigest": { "description": "The digest of the definition's canonical file.", "$ref": "#/$defs/digest" },
+        "detail": { "type": "string" },
+        "changes": { "type": "array", "items": { "$ref": "#/$defs/change" } },
+        "after": { "description": "The `seq` of each action that must finish first.", "type": "array", "items": { "type": "integer", "minimum": 1 } }
+      }
+    },
+    "pin": {
+      "description": "What the planner read, which is compared again before the write. Absent for a `go-live` whose draft an earlier action of the same plan makes: that draft is recognised by `desiredDigest`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id", "revision", "status", "updatedAt"],
+          "properties": {
+            "type": { "const": "versioned" },
+            "id": { "type": "string" },
+            "revision": { "type": "integer" },
+            "status": { "type": "string" },
+            "updatedAt": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id", "updatedAt", "digest"],
+          "properties": {
+            "type": { "const": "in-place" },
+            "id": { "type": "string" },
+            "updatedAt": { "type": "string" },
+            "digest": { "$ref": "#/$defs/digest" },
+            "workflows": { "description": "A document type's stored workflow bindings.", "type": "array", "items": { "type": "object" } }
+          }
+        },
+        {
+          "description": "Nothing existed under this key.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "absent" } }
+        }
+      ]
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "path", "summary"],
+      "properties": {
+        "op": { "enum": ["add", "remove", "replace", "move"] },
+        "path": { "description": "A JSON Pointer into the definition's file.", "type": "string" },
+        "summary": { "type": "string" }
+      }
+    },
+    "blocked": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "code", "reason"],
+      "properties": {
+        "ref": { "$ref": "#/$defs/ref" },
+        "code": { "type": "string", "pattern": "^KS-[A-Z]+-[0-9]{3}$" },
+        "reason": { "type": "string" },
+        "pointer": { "description": "A JSON Pointer into the definition's file.", "type": "string" },
+        "hint": { "type": "string" },
+        "kelirCode": { "description": "Kelir's own rule code, when Kelir is what would refuse.", "type": "string" }
+      }
+    }
+  }
+}

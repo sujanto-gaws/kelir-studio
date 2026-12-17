@@ -17,5 +17,6 @@ studio-core = { version = "0.0.0", path = "../studio-core" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }
 
 [dev-dependencies]
+jsonschema = { version = "0.51.0", default-features = false }
 kelir-stub = { path = "../kelir-stub" }
 tempfile = "3.27.0"

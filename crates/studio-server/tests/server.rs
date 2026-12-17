@@ -458,6 +458,7 @@ fn it_lists_and_reads_the_apps_files() {
     let broken = w.get("/definitions/menu/broken").json();
     assert_eq!(broken["body"], Value::Null);
     assert_eq!(broken["text"], "{ not json");
+    assert_eq!(one["text"].as_str().unwrap().as_bytes(), bytes);
 
     // One the manifest lists, whose file is gone.
     fs::remove_file(w.root().join("forms/leave.json")).unwrap();
@@ -894,4 +895,70 @@ fn the_feed_tells_outside_changes_from_the_studios_own() {
     // A page still listening does not keep the server from stopping.
     drop(w);
     assert_eq!(one.next(), None);
+}
+
+#[test]
+fn text_is_saved_with_the_numbers_it_holds() {
+    let w = World::new();
+    let one = w.get("/definitions/form/leave").json();
+    let text = one["text"].as_str().unwrap();
+    // More than a browser's numbers can tell apart.
+    let edited = text.replace(
+        "\"label\": \"A\"",
+        "\"label\": \"A\", \"max\": 9007199254740993",
+    );
+    let save = json!({ "text": edited, "baseDigest": one["digest"] });
+    let a = w.put("/definitions/form/leave", save).json();
+    assert_eq!(a["text"], json!(w.file("forms/leave.json")), "{a}");
+    assert!(w.file("forms/leave.json").contains("9007199254740993"));
+
+    let before = w.file("forms/leave.json");
+    for text in ["{", "[]", ""] {
+        let save = json!({ "text": text, "baseDigest": a["digest"] });
+        w.put("/definitions/form/leave", save)
+            .refused(422, "KS-WSP-010");
+    }
+    assert_eq!(w.file("forms/leave.json"), before);
+    let check = json!({ "kind": "form", "key": "leave", "text": "{}" }).to_string();
+    assert_eq!(w.post("/validate/body", &check).json()["ok"], false);
+}
+
+#[test]
+fn a_code_is_exchanged_for_the_token_by_a_page_of_ours_only() {
+    let w = World::new();
+    let (host, json) = (w.host(), "Content-Type: application/json");
+    let line = format!("POST {API}/session");
+    for body in ["{}", r#"{"code":""}"#, r#"{"code":"guess"}"#] {
+        w.raw(&line, &[&host, json], body)
+            .refused(401, "KS-SRV-705");
+    }
+    w.raw(&line, &[&host], "{}").refused(415, "KS-SRV-706");
+    let evil = "Origin: http://evil.example";
+    w.raw(&line, &[&host, json, evil], "{}")
+        .refused(403, "KS-SRV-704");
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn the_pages_need_no_token_and_lead_nowhere_else() {
+    let w = World::new();
+    let host = w.host();
+    let page = w.raw("GET /", &[&host], "");
+    assert_eq!(page.status, 200);
+    assert!(page.head.contains("content-type: text/html"));
+    assert!(page.head.contains("cache-control: no-store"));
+    let script = page.body.split('"').find(|s| s.ends_with(".js")).unwrap();
+    let a = w.raw(&format!("GET {script}"), &[&host], "");
+    assert_eq!(a.status, 200);
+    assert!(a.head.contains("immutable"), "{}", a.head);
+    assert!(a.head.contains("content-security-policy"));
+    for path in [
+        "/assets/none.js",
+        "/assets/../index.html",
+        "/assets/..%2F..%2Fpackage.json",
+        "/.vite/manifest.json",
+    ] {
+        w.raw(&format!("GET {path}"), &[&host], "")
+            .refused(404, "KS-SRV-702");
+    }
 }

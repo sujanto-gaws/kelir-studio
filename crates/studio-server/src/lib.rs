@@ -9,20 +9,22 @@ mod api;
 mod feed;
 mod files;
 mod guard;
+mod ui;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
-use axum::response::Html;
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use studio_core::{KsError, Result};
+use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -31,17 +33,42 @@ use crate::feed::Feed;
 /// S7: twice Kelir's own limit on a definition.
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
 
-const PAGE: &str = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n\
-<title>Kelir Studio</title>\n<h1>Kelir Studio</h1>\n\
-<p>This build of <code>kelir</code> does not include the studio's pages. \
-Only its local API is running.</p>\n</html>\n";
-
 pub(crate) struct Studio {
     /// Canonical, so a path can be checked against it.
     root: PathBuf,
     token: String,
+    code: Code,
     port: u16,
     feed: Feed,
+}
+
+/// A code that can be exchanged for the token once, soon after it was made.
+///
+/// The browser is started with its address as an argument, which other users
+/// of the machine can read. A code read there has already been used.
+#[derive(Default)]
+struct Code(Mutex<Option<(String, Instant)>>);
+
+impl Code {
+    const LASTS: Duration = Duration::from_secs(60);
+
+    fn make(&self) -> Result<String> {
+        let code = token()?;
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((code.clone(), Instant::now()));
+        Ok(code)
+    }
+
+    fn take(&self, given: &str) -> bool {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let right = held.as_ref().is_some_and(|(code, made)| {
+            made.elapsed() < Code::LASTS && code.as_bytes().ct_eq(given.as_bytes()).into()
+        });
+        if right {
+            *held = None;
+        }
+        right
+    }
 }
 
 pub struct Server {
@@ -50,6 +77,9 @@ pub struct Server {
     v4: TcpListener,
     v6: Option<TcpListener>,
 }
+
+/// Whether this build has the studio's pages.
+pub const HAS_UI: bool = ui::INCLUDED;
 
 /// S1: binds loopback and nothing else. `None` takes a free port.
 pub async fn bind(root: &Path, port: Option<u16>) -> Result<Server> {
@@ -74,6 +104,7 @@ pub async fn bind(root: &Path, port: Option<u16>) -> Result<Server> {
         studio: Arc::new(Studio {
             root,
             token: token()?,
+            code: Code::default(),
             port,
             feed: Feed::new(token()?, stopped),
         }),
@@ -107,6 +138,19 @@ impl Server {
             "http://127.0.0.1:{}/#token={}",
             self.studio.port, self.studio.token
         )
+    }
+
+    /// The address to start a browser with, good for one use. `None` when this
+    /// build has no pages to show.
+    pub fn browser_url(&self) -> Result<Option<String>> {
+        if !ui::INCLUDED {
+            return Ok(None);
+        }
+        let code = self.studio.code.make()?;
+        Ok(Some(format!(
+            "http://127.0.0.1:{}/#code={code}",
+            self.studio.port
+        )))
     }
 
     /// Serves until `stop` resolves and the requests under way have finished.
@@ -143,11 +187,36 @@ impl Server {
 
 fn router(studio: Arc<Studio>) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(PAGE) }))
+        .route("/", get(ui::index))
+        .route("/assets/{*path}", get(ui::asset))
         .nest(guard::API, api::routes())
         .fallback(api::no_route)
         .method_not_allowed_fallback(api::no_method)
         .layer(DefaultBodyLimit::max(MAX_REQUEST))
         .layer(middleware::from_fn_with_state(studio.clone(), guard::check))
         .with_state(studio)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_works_once_and_not_late() {
+        let code = Code::default();
+        assert!(!code.take(""), "none was made");
+        let first = code.make().unwrap();
+        assert!(!code.take("guess"));
+        assert!(code.take(&first), "a wrong guess does not spend it");
+        assert!(!code.take(&first));
+
+        let late = code.make().unwrap();
+        let made = Instant::now().checked_sub(Code::LASTS);
+        if let (Some(made), Some(held)) = (made, code.0.lock().unwrap().as_mut()) {
+            held.1 = made;
+        } else {
+            return; // the machine has been up for less than that
+        }
+        assert!(!code.take(&late));
+    }
 }

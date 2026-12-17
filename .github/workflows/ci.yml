@@ -57,3 +57,54 @@ jobs:
 
       - name: kelir --version
         run: cargo run --locked --package kelir-cli -- --version
+
+  ui:
+    # The studio's pages, and a browser on a `kelir` that has them built in.
+    # Windows is left to the Rust jobs: the pages are the same there.
+    name: Studio UI
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: packages/studio-ui/package-lock.json
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-ui-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-ui-${{ runner.os }}-
+
+      - name: Lint, type check, unit tests and build
+        working-directory: packages/studio-ui
+        run: |
+          npm ci
+          npm run lint
+          npm run format:check
+          npm run type-check
+          npm run test
+          npm run build
+          npm run check:size
+
+      - name: kelir with its pages
+        run: |
+          rustup component add clippy
+          cargo clippy --workspace --all-targets --features kelir-cli/ui --locked -- -D warnings
+          cargo test --package studio-server --features ui --locked
+          cargo build --package kelir-cli --features ui --locked
+
+      - name: Browser tests
+        working-directory: packages/studio-ui
+        run: |
+          npx playwright install --with-deps chromium firefox
+          npm run e2e

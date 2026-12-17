@@ -12,7 +12,7 @@ use axum::{Json, Router, body::Bytes};
 use serde_json::{Map, Value, json};
 use studio_core::model::{DefRef, Kind};
 use studio_core::workspace::MANIFEST;
-use studio_core::{KARF_VERSION, KsError, envs, git, kelir_rules, validate};
+use studio_core::{KARF_VERSION, KsError, canonical, envs, git, kelir_rules, validate};
 
 use crate::{Studio, feed, files};
 
@@ -45,6 +45,7 @@ impl From<KsError> for Refusal {
 
 pub fn routes() -> Router<Arc<Studio>> {
     Router::new()
+        .route("/session", post(session))
         .route("/app", get(app))
         .route("/manifest", put(save_manifest))
         .route("/definitions", get(definitions).post(create))
@@ -121,6 +122,22 @@ fn def_ref(v: &Map<String, Value>) -> Answer<DefRef> {
     Ok(DefRef::new(kind, key))
 }
 
+/// `POST /session {code}`: the token, once, for the code the browser was
+/// opened with.
+async fn session(
+    State(studio): State<Arc<Studio>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Json<Value>> {
+    let code = text(&object(body)?, "code")?.unwrap_or_default();
+    if !studio.code.take(&code) {
+        return Err(refusal(
+            StatusCode::UNAUTHORIZED,
+            KsError::new("KS-SRV-705", "open the link `kelir studio` printed"),
+        ));
+    }
+    Ok(Json(json!({ "token": studio.token })))
+}
+
 /// `GET /app`. An app that does not load is still answered, with the reason.
 async fn app(State(studio): State<Arc<Studio>>) -> Answer<Json<Value>> {
     blocking(studio, |studio| {
@@ -192,13 +209,25 @@ fn body_of(request: &mut Map<String, Value>) -> Answer<Map<String, Value>> {
 }
 
 /// What a save answers: the new digest, and what is wrong with the file.
-fn saved(studio: &Studio, digest: String, files: &BTreeSet<String>) -> Json<Value> {
+fn saved(studio: &Studio, digest: String, files: &BTreeSet<String>) -> Value {
     let mut report = validate::validate(&studio.root);
     report.retain_files(files);
-    Json(json!({ "digest": digest, "validation": report.to_json(false) }))
+    json!({ "digest": digest, "validation": report.to_json(false) })
 }
 
-/// `PUT /definitions/{kind}/{key} {body, baseDigest, tab?}`.
+/// `body`, or `text` that holds it, whose numbers no browser has touched.
+fn body_or_text(request: &mut Map<String, Value>) -> Answer<Map<String, Value>> {
+    let Some(text) = text(request, "text")? else {
+        return body_of(request);
+    };
+    match files::object(text.as_bytes()) {
+        Ok(Value::Object(body)) => Ok(body),
+        Ok(_) => Err(bad("`text` must hold a JSON object")),
+        Err(why) => Err(KsError::new("KS-WSP-010", why).into()),
+    }
+}
+
+/// `PUT /definitions/{kind}/{key} {body | text, baseDigest, tab?}`.
 async fn save(
     State(studio): State<Arc<Studio>>,
     Path((kind, key)): Path<(String, String)>,
@@ -209,11 +238,14 @@ async fn save(
     };
     let r = DefRef::new(kind, key);
     let mut request = object(body)?;
-    let body = Value::Object(body_of(&mut request)?);
+    let body = Value::Object(body_or_text(&mut request)?);
     let (base, tab) = (base_digest(&request)?, text(&request, "tab")?);
     blocking(studio, move |studio| {
-        let digest = files::save(studio, &r, &body, &base, tab.as_deref())?;
-        Ok(saved(studio, digest, &[r.path(), MANIFEST.into()].into()))
+        let text = files::save(studio, &r, &body, &base, tab.as_deref())?;
+        let digest = canonical::digest(text.as_bytes());
+        let mut out = saved(studio, digest, &[r.path(), MANIFEST.into()].into());
+        out["text"] = json!(text);
+        Ok(Json(out))
     })
     .await?
 }
@@ -270,7 +302,7 @@ async fn save_manifest(
     let (base, tab) = (base_digest(&request)?, text(&request, "tab")?);
     blocking(studio, move |studio| {
         let digest = files::save_manifest(studio, manifest, &base, tab.as_deref())?;
-        Ok(saved(studio, digest, &[MANIFEST.into()].into()))
+        Ok(Json(saved(studio, digest, &[MANIFEST.into()].into())))
     })
     .await?
 }
@@ -305,7 +337,7 @@ async fn validate_app(
     .await
 }
 
-/// `POST /validate/body {kind, key, body}`: the same, as if the file held
+/// `POST /validate/body {kind, key, body | text}`: the same, as if the file held
 /// `body`, which is not saved.
 async fn validate_body(
     State(studio): State<Arc<Studio>>,
@@ -313,7 +345,7 @@ async fn validate_body(
 ) -> Answer<Json<Value>> {
     let mut request = object(body)?;
     let r = def_ref(&request)?;
-    let body = body_of(&mut request)?;
+    let body = body_or_text(&mut request)?;
     blocking(studio, move |studio| {
         Json(validate::validate_body(&studio.root, &r, body).to_json(false))
     })

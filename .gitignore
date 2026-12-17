@@ -17,3 +17,7 @@ dist/
 
 # Logs
 *.log
+
+# Browser tests
+test-results/
+playwright-report/

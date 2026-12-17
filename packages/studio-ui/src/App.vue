@@ -1,0 +1,178 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+
+import { ApiError } from '@/api'
+import AppNavigator from '@/components/AppNavigator.vue'
+import CloseDialog from '@/components/CloseDialog.vue'
+import DeleteDialog from '@/components/DeleteDialog.vue'
+import EditorTabs from '@/components/EditorTabs.vue'
+import NewDialog from '@/components/NewDialog.vue'
+import QuickOpen from '@/components/QuickOpen.vue'
+import { Alert } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import ValidationPanel from '@/components/ValidationPanel.vue'
+import { type Buffer, isDirty, useBuffers } from '@/stores/buffers'
+import { useConnection } from '@/stores/connection'
+import { useWorkspace } from '@/stores/workspace'
+import type { Kind, Ref, Row } from '@/types'
+
+const connection = useConnection()
+const workspace = useWorkspace()
+const buffers = useBuffers()
+
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
+const name = computed(() => workspace.app?.manifest?.name ?? workspace.app?.manifest?.id)
+const problem = ref('')
+
+const adding = ref<{ kind: Kind; from?: Row }>({ kind: 'form' })
+const isAdding = ref(false)
+const removing = ref<Row | null>(null)
+const isRemoving = ref(false)
+const closing = ref<Buffer | null>(null)
+const isClosing = ref(false)
+const isSearching = ref(false)
+
+async function open(r: Ref): Promise<void> {
+  problem.value = ''
+  try {
+    await buffers.show(r)
+  } catch (e) {
+    if (!(e instanceof ApiError)) throw e
+    problem.value = `${r.key} was not opened: ${e.message}`
+  }
+}
+
+function add(kind: Kind, from?: Row): void {
+  adding.value = { kind, from }
+  isAdding.value = true
+}
+
+function remove(row: Row): void {
+  removing.value = row
+  isRemoving.value = true
+}
+
+function close(b: Buffer): void {
+  if (isDirty(b)) {
+    closing.value = b
+    isClosing.value = true
+  } else {
+    buffers.close(b)
+  }
+}
+
+function onKey(e: KeyboardEvent): void {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || connection.state === 'no-link') return
+  const key = e.key.toLowerCase()
+  if (key === 's' && !e.shiftKey) {
+    if (buffers.active) void buffers.save(buffers.active)
+  } else if (key === 'p' && !e.shiftKey) {
+    isSearching.value = true
+  } else if (key === 'v' && e.shiftKey) {
+    void workspace.refresh()
+  } else {
+    return
+  }
+  e.preventDefault()
+}
+
+function onLeave(e: BeforeUnloadEvent): void {
+  if (buffers.dirty.length) e.preventDefault()
+}
+
+// The link pasted into a page that is already open changes only the hash.
+const onHash = () => void (location.hash && connection.connect())
+
+onMounted(() => {
+  addEventListener('keydown', onKey, true)
+  addEventListener('beforeunload', onLeave)
+  addEventListener('hashchange', onHash)
+  void connection.connect()
+})
+onBeforeUnmount(() => {
+  removeEventListener('keydown', onKey, true)
+  removeEventListener('beforeunload', onLeave)
+  removeEventListener('hashchange', onHash)
+})
+</script>
+
+<template>
+  <main v-if="connection.state === 'no-link'" class="mx-auto max-w-md p-8">
+    <h1 class="text-lg font-medium">Kelir Studio</h1>
+    <p class="mt-2">
+      {{ connection.why }} Open the link that <code>kelir studio</code> printed in the terminal.
+    </p>
+  </main>
+
+  <div v-else class="flex h-screen flex-col">
+    <header class="flex items-center gap-3 border-b px-3 py-2 text-sm">
+      <h1 class="font-medium">{{ name ?? 'Kelir Studio' }}</h1>
+      <span v-if="workspace.app?.manifest?.version" class="text-muted-foreground">
+        {{ workspace.app.manifest.version }}
+      </span>
+      <span v-if="workspace.app?.gitBranch" class="text-muted-foreground">
+        {{ workspace.app.gitBranch }}{{ workspace.app.gitDirty ? ', uncommitted changes' : '' }}
+      </span>
+      <Button class="ml-auto" size="sm" variant="outline" @click="isSearching = true">
+        Open… <kbd class="ml-2 text-xs text-muted-foreground">Ctrl P</kbd>
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        :loading="workspace.checking"
+        @click="workspace.refresh()"
+      >
+        Check all
+      </Button>
+    </header>
+
+    <Alert
+      v-if="connection.state === 'lost'"
+      variant="destructive"
+      class="rounded-none border-x-0 border-t-0"
+    >
+      <strong>No connection to <code>kelir studio</code>.</strong> Nothing can be saved. If it was
+      stopped, start it again and copy your unsaved changes over: the new link opens a new page.
+    </Alert>
+    <Alert
+      v-if="workspace.app?.error"
+      variant="destructive"
+      class="rounded-none border-x-0 border-t-0"
+    >
+      <strong>The app does not load.</strong> {{ workspace.app.error.message }}
+    </Alert>
+    <Alert v-if="problem" variant="destructive" class="rounded-none border-x-0 border-t-0">
+      {{ problem }}
+    </Alert>
+
+    <div class="grid min-h-0 flex-1 grid-cols-[16rem_1fr]">
+      <AppNavigator class="border-r" @open="open" @add="add" @remove="remove" />
+      <div class="grid min-h-0 min-w-0 grid-rows-[1fr_10rem]">
+        <main class="min-h-0 min-w-0">
+          <EditorTabs v-if="buffers.open.length" @close="close" />
+          <p v-else class="p-8 text-sm text-muted-foreground">
+            Choose a definition on the left, or press Ctrl P.
+          </p>
+        </main>
+        <ValidationPanel class="border-t" @open="open" />
+      </div>
+    </div>
+
+    <footer class="flex gap-4 border-t px-3 py-1 text-xs text-muted-foreground" aria-label="Status">
+      <span v-if="buffers.dirty.length">{{ buffers.dirty.length }} not saved</span>
+      <span v-else-if="buffers.active?.savedAt">
+        Saved {{ new Date(buffers.active.savedAt).toLocaleTimeString() }}
+      </span>
+      <span v-if="workspace.report">
+        On disk: {{ count(workspace.report.counts.error, 'error') }},
+        {{ count(workspace.report.counts.warning, 'warning') }}
+      </span>
+      <span class="ml-auto truncate">{{ workspace.app?.root }}</span>
+    </footer>
+
+    <NewDialog v-model:open="isAdding" v-bind="adding" />
+    <DeleteDialog v-if="removing" v-model:open="isRemoving" :row="removing" />
+    <CloseDialog v-if="closing" v-model:open="isClosing" :buffer="closing" />
+    <QuickOpen v-model:open="isSearching" @open="open" />
+  </div>
+</template>

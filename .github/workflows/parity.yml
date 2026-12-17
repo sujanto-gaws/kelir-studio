@@ -10,6 +10,7 @@ on:
     paths: &paths
       - .github/workflows/parity.yml
       - scripts/parity.sh
+      - scripts/lib/**
       - testdata/parity/**
       - Cargo.lock
       - crates/studio-core/Cargo.toml

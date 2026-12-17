@@ -1,0 +1,7 @@
+{
+  "isEnabled": true,
+  "label": "Suppliers",
+  "menuKey": "procurement_suppliers",
+  "parentMenuKey": "procurement",
+  "sortOrder": 2
+}

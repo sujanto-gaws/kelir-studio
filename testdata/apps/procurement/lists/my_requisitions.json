@@ -1,0 +1,45 @@
+{
+  "columns": [
+    {
+      "columnKey": "documentNumber",
+      "isSortable": true,
+      "label": "Number",
+      "width": "120px"
+    },
+    {
+      "columnKey": "form_data.total",
+      "dataType": "number",
+      "format": "currency",
+      "isSortable": false,
+      "label": "Total"
+    }
+  ],
+  "defaultSort": [
+    {
+      "dir": "desc",
+      "key": "createdAt"
+    }
+  ],
+  "filters": [
+    {
+      "filterKey": "status",
+      "filterType": "ENUM",
+      "isDefault": true,
+      "label": "Status",
+      "optionsJson": [
+        "DRAFT",
+        "COMPLETED"
+      ]
+    },
+    {
+      "filterKey": "search",
+      "filterType": "TEXT",
+      "isDefault": false,
+      "label": "Search"
+    }
+  ],
+  "listKey": "my_requisitions",
+  "pageSize": 50,
+  "status": "ACTIVE",
+  "title": "My requisitions"
+}

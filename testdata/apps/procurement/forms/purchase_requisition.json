@@ -1,0 +1,91 @@
+{
+  "definition": {
+    "formId": "purchase_requisition",
+    "version": "2.0.1",
+    "title": "Purchase Requisition",
+    "components": [
+      {
+        "id": "description",
+        "role": "data",
+        "type": "textarea",
+        "key": "description",
+        "label": "What do you need? – “quoted”, 中文, é",
+        "validation": {
+          "type": "string"
+        }
+      },
+      {
+        "id": "cost",
+        "role": "layout",
+        "type": "panel",
+        "components": [
+          {
+            "id": "quantity",
+            "role": "data",
+            "type": "number",
+            "key": "quantity",
+            "label": "Quantity",
+            "validation": {
+              "type": "number"
+            }
+          },
+          {
+            "id": "unit_price",
+            "role": "data",
+            "type": "number",
+            "key": "unit_price",
+            "label": "Unit price",
+            "validation": {
+              "type": "number"
+            }
+          },
+          {
+            "id": "total",
+            "role": "data",
+            "type": "number",
+            "key": "total",
+            "label": "Total",
+            "validation": {
+              "type": "number"
+            },
+            "calculate": {
+              "*": [
+                {
+                  "var": "quantity"
+                },
+                {
+                  "var": "unit_price"
+                },
+                1.25
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "id": "items",
+        "role": "data",
+        "type": "datagrid",
+        "key": "items",
+        "label": "Items",
+        "validation": {
+          "type": "array"
+        },
+        "components": [
+          {
+            "id": "item",
+            "role": "data",
+            "type": "textfield",
+            "key": "item",
+            "label": "Item",
+            "validation": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "formKey": "purchase_requisition",
+  "title": "Purchase Requisition"
+}

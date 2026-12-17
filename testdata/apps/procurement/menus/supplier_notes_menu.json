@@ -1,0 +1,8 @@
+{
+  "isEnabled": false,
+  "label": "Notes",
+  "menuKey": "supplier_notes_menu",
+  "parentMenuKey": "procurement_suppliers",
+  "routePath": "/lists/supplier_notes",
+  "sortOrder": 0
+}

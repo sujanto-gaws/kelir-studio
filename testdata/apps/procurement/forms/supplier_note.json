@@ -1,0 +1,20 @@
+{
+  "definition": {
+    "formId": "supplier_note",
+    "version": "2.0.1",
+    "components": [
+      {
+        "id": "note",
+        "role": "data",
+        "type": "textarea",
+        "key": "note",
+        "label": "Note",
+        "validation": {
+          "type": "string"
+        }
+      }
+    ]
+  },
+  "formKey": "supplier_note",
+  "title": "Supplier Note"
+}

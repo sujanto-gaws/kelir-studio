@@ -1,0 +1,7 @@
+{
+  "icon": "shopping-cart",
+  "isEnabled": true,
+  "label": "Procurement",
+  "menuKey": "procurement",
+  "sortOrder": 40
+}

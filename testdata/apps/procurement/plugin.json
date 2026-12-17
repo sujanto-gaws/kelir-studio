@@ -1,0 +1,33 @@
+{
+  "category": "DOCUMENT_TYPE",
+  "definitions": {
+    "documentTypes": [
+      "PR",
+      "SUPPLIER_NOTE"
+    ],
+    "forms": [
+      "purchase_requisition",
+      "supplier_note"
+    ],
+    "lists": [
+      "my_requisitions",
+      "supplier_notes"
+    ],
+    "menus": [
+      "procurement",
+      "procurement_requisitions",
+      "procurement_suppliers",
+      "supplier_notes_menu"
+    ],
+    "workflows": [
+      "note_filing",
+      "pr_approval"
+    ]
+  },
+  "kelirVersion": ">=1.0.0 <2.0.0",
+  "manifestVersion": "1.1.0",
+  "name": "Procurement",
+  "pluginId": "procurement",
+  "publisher": "GAWS",
+  "version": "1.0.0"
+}

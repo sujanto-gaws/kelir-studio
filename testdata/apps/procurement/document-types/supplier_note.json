@@ -1,0 +1,13 @@
+{
+  "defaultSecurityLevel": "INTERNAL",
+  "formKey": "supplier_note",
+  "name": "Supplier Note",
+  "status": "ACTIVE",
+  "typeCode": "SUPPLIER_NOTE",
+  "workflows": [
+    {
+      "priority": 1,
+      "workflowKey": "note_filing"
+    }
+  ]
+}

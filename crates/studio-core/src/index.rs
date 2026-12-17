@@ -73,25 +73,21 @@ pub struct RemoteIndex {
 }
 
 impl RemoteIndex {
-    /// Lists the five kinds, concurrently.
+    /// Every definition.
     pub async fn load(client: &Client) -> Result<RemoteIndex> {
-        let (forms, workflows, types, lists, menus) = futures::try_join!(
-            client.list_all(Kind::Form.route()),
-            client.list_all(Kind::Workflow.route()),
-            client.list_all(Kind::DocumentType.route()),
-            client.list_all(Kind::List.route()),
-            client.list_all(Kind::Menu.route()),
-        )?;
+        RemoteIndex::load_kinds(client, &Kind::ALL).await
+    }
+
+    /// Lists these kinds, concurrently.
+    pub async fn load_kinds(client: &Client, kinds: &[Kind]) -> Result<RemoteIndex> {
+        let lists = kinds.iter().map(|k| client.list_all(k.route()));
         let mut rows = Vec::new();
-        for (kind, batch) in [
-            (Kind::Form, forms),
-            (Kind::Workflow, workflows),
-            (Kind::DocumentType, types),
-            (Kind::List, lists),
-            (Kind::Menu, menus),
-        ] {
+        for (kind, batch) in kinds
+            .iter()
+            .zip(futures::future::try_join_all(lists).await?)
+        {
             for value in batch {
-                rows.push(Row::from(kind, value)?);
+                rows.push(Row::from(*kind, value)?);
             }
         }
         Ok(RemoteIndex::from_rows(rows))

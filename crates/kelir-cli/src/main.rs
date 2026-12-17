@@ -1,6 +1,4 @@
-//! The `kelir` command (CLI Specification). Phase 1's API half: `init`,
-//! `login`, `logout`, `whoami`, `pull` and `diff` (plan S-15). `validate`
-//! waits for K1.
+//! The `kelir` command (CLI Specification).
 
 mod apply;
 mod plan;
@@ -17,6 +15,7 @@ use serde_json::{Value, json};
 use studio_core::auth::{AuthSource, Sessions};
 use studio_core::backup::{self, BackupOptions, FolderOutcome};
 use studio_core::envs::{self, Environment};
+use studio_core::exec::Phase;
 use studio_core::index::RemoteIndex;
 use studio_core::kelir_rules;
 use studio_core::model::DefRef;
@@ -195,6 +194,21 @@ enum Command {
         #[arg(long, value_name = "AGE", default_value = "24h", value_parser = age)]
         max_plan_age: Duration,
     },
+    /// Make staged drafts, lists, document types and menus live
+    Publish {
+        /// A plan saved with `kelir plan --out` and applied; without one, publish plans first
+        #[arg(value_name = "PLAN.JSON",
+              conflicts_with_all = ["only", "adopt", "replace_drifted"])]
+        plan: Option<PathBuf>,
+        #[command(flatten)]
+        scope: plan::Scope,
+        /// Write without asking
+        #[arg(long)]
+        auto_approve: bool,
+        /// Refuse a saved plan older than this, such as 30m, 24h or 7d
+        #[arg(long, value_name = "AGE", default_value = "24h", value_parser = age)]
+        max_plan_age: Duration,
+    },
 }
 
 fn main() -> ExitCode {
@@ -348,8 +362,28 @@ async fn run(cli: Cli) -> Result<u8> {
             max_plan_age,
         } => {
             let args = apply::Args {
+                phase: Phase::Apply,
                 plan: plan.as_deref(),
                 flags,
+                auto_approve: *auto_approve,
+                max_plan_age: *max_plan_age,
+            };
+            apply::command(&cli, &args).await
+        }
+        Command::Publish {
+            plan,
+            scope,
+            auto_approve,
+            max_plan_age,
+        } => {
+            let args = apply::Args {
+                phase: Phase::Publish,
+                plan: plan.as_deref(),
+                flags: &PlanFlags {
+                    scope: scope.clone(),
+                    replace_drafts: false,
+                    verify: false,
+                },
                 auto_approve: *auto_approve,
                 max_plan_age: *max_plan_age,
             };

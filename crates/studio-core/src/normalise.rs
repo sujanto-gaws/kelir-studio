@@ -228,7 +228,7 @@ fn drop_null_members(value: Value) -> Value {
 
 /// A form's or workflow's file as the body of its write (System Design §5.3).
 /// The key is sent only to create one: Kelir's other writes refuse it, because
-/// a key never changes. The other kinds come with `publish`, which writes them.
+/// a key never changes. The other kinds are [`in_place_request`]'s.
 pub fn to_request(kind: Kind, file: &Value, create: bool) -> Value {
     let names: &[&str] = match kind {
         Kind::Form => &["formKey", "title", "definition"],
@@ -241,6 +241,108 @@ pub fn to_request(kind: Kind, file: &Value, create: bool) -> Value {
             .filter_map(|name| Some((name.to_string(), file.get(*name)?.clone())))
             .collect(),
     )
+}
+
+/// The file's member, Kelir's, and the kind they name.
+type Reference = (&'static str, &'static str, Kind);
+
+/// A list's, document type's or menu's file as the body of its write. `id_of`
+/// answers the id a reference has in the tenant now. An update sends `null` for
+/// each nullable field the file leaves out, because Kelir leaves alone what is
+/// not sent. The numbering rule has a route of its own.
+pub fn in_place_request(
+    kind: Kind,
+    file: &Value,
+    create: bool,
+    id_of: impl Fn(Kind, &str) -> Result<String>,
+) -> Result<Value> {
+    let (plain, nullable, refs): (&[&str], &[&str], &[Reference]) = match kind {
+        Kind::List => (
+            &["title", "pageSize", "status", "columns", "filters"],
+            &["defaultSort"],
+            &[],
+        ),
+        Kind::Menu => (
+            &["label", "sortOrder", "isEnabled"],
+            &["icon", "routePath", "requiredPermission"],
+            &[("parentMenuKey", "parentMenuId", Kind::Menu)],
+        ),
+        _ => (
+            &["name", "defaultSecurityLevel", "status"],
+            &["description", "category", "targetEntityType"],
+            &[
+                ("formKey", "formId", Kind::Form),
+                ("listKey", "listId", Kind::List),
+            ],
+        ),
+    };
+    let mut out = Map::new();
+    if create {
+        out.insert(kind.key_field().into(), file[kind.key_field()].clone());
+    }
+    for name in plain {
+        if let Some(v) = file.get(*name) {
+            out.insert(name.to_string(), v.clone());
+        }
+    }
+    for name in nullable {
+        match file.get(*name) {
+            Some(v) => out.insert(name.to_string(), v.clone()),
+            None if create => None,
+            None => out.insert(name.to_string(), Value::Null),
+        };
+    }
+    for (key, id, target) in refs {
+        match file.get(*key).and_then(Value::as_str) {
+            Some(key) => out.insert(id.to_string(), Value::String(id_of(*target, key)?)),
+            None if create => None,
+            None => out.insert(id.to_string(), Value::Null),
+        };
+    }
+    if kind == Kind::DocumentType {
+        let mut bindings = Vec::new();
+        for b in file["workflows"].as_array().into_iter().flatten() {
+            let mut b = b.as_object().cloned().unwrap_or_default();
+            let key = b.remove("workflowKey").unwrap_or_default();
+            let id = id_of(Kind::Workflow, key.as_str().unwrap_or_default())?;
+            b.insert("workflowDefinitionId".into(), Value::String(id));
+            bindings.push(Value::Object(b));
+        }
+        out.insert("workflows".into(), Value::Array(bindings));
+    }
+    Ok(Value::Object(out))
+}
+
+/// A document type's bindings in the file's order. Kelir answers them by
+/// priority and gives their order no meaning. Those the file lacks come last.
+pub fn bindings_in_order_of(kind: Kind, remote: &Value, file: &Value) -> Value {
+    let mut out = remote.clone();
+    let wanted = file.get("workflows").and_then(Value::as_array);
+    if let (Kind::DocumentType, Some(wanted), Some(Value::Array(theirs))) =
+        (kind, wanted, out.get_mut("workflows"))
+    {
+        let mut left = std::mem::take(theirs);
+        for b in wanted {
+            if let Some(i) = left.iter().position(|t| t == b) {
+                theirs.push(left.remove(i));
+            }
+        }
+        theirs.append(&mut left);
+    }
+    out
+}
+
+/// What the tenant holds, as far as the file speaks of it: a document type's
+/// `status` and `defaultSecurityLevel` always have a value in Kelir, and a file
+/// without them leaves them alone.
+pub fn as_in(kind: Kind, remote: &Value, file: &Value) -> Value {
+    let mut out = bindings_in_order_of(kind, remote, file);
+    if let (Kind::DocumentType, Some(map)) = (kind, out.as_object_mut()) {
+        map.retain(|name, _| {
+            !matches!(name.as_str(), "status" | "defaultSecurityLevel") || file.get(name).is_some()
+        });
+    }
+    out
 }
 
 #[cfg(test)]

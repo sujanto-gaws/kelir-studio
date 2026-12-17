@@ -6,7 +6,7 @@
 mod checks;
 pub mod file;
 
-pub use checks::{missing_to_apply, require_dry_run};
+pub use checks::{missing_to_apply, missing_to_publish, require_dry_run};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -44,6 +44,8 @@ pub struct PlanOptions {
     pub replace_drifted: bool,
     /// Plan over a draft the studio did not write.
     pub replace_drafts: bool,
+    /// The plan is made to publish, so a missing publish grant blocks it.
+    pub to_publish: bool,
 }
 
 /// Who is signed in, from `GET /auth/me`.
@@ -286,6 +288,8 @@ pub struct Action {
     pub changes: Vec<Change>,
     /// The actions that must finish first.
     pub after: Vec<usize>,
+    /// For a `go-live`, the live revision it takes over from.
+    pub replaces: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -494,7 +498,7 @@ async fn revision(client: &Client, index: &RemoteIndex, r: &DefRef, row: &Row) -
     })
 }
 
-async fn read_in_place(
+pub(crate) async fn read_in_place(
     client: &Client,
     index: &RemoteIndex,
     r: &DefRef,
@@ -537,7 +541,7 @@ pub async fn make(
     verify: bool,
 ) -> Result<Plan> {
     let plan = build(&facts, opts);
-    let found = checks::run(client, &plan, &facts, verify).await?;
+    let found = checks::run(client, &plan, &facts, opts, verify).await?;
     let mut plan = if found.refused.is_empty() {
         plan
     } else {
@@ -687,6 +691,7 @@ fn versioned(
                 detail: format!("{from}draft {} goes live", label(f)),
                 changes,
                 after: Vec::new(),
+                replaces: live.map(|l| l.revision),
             });
             return;
         }
@@ -739,6 +744,7 @@ fn versioned(
             .map(|b| diff::structural(&b.body, desired))
             .unwrap_or_default(),
         after: Vec::new(),
+        replaces: None,
     });
     go_live.push(Action {
         seq: 0,
@@ -749,6 +755,7 @@ fn versioned(
         detail: format!("{from}the draft of step {seq} goes live"),
         changes: Vec::new(),
         after: vec![seq],
+        replaces: live.map(|l| l.revision),
     });
 }
 
@@ -802,7 +809,7 @@ fn ordered(facts: &Facts, kind: Kind) -> Vec<DefRef> {
     out
 }
 
-fn without_numbering(body: &Value) -> Value {
+pub(crate) fn without_numbering(body: &Value) -> Value {
     let mut body = body.clone();
     if let Some(map) = body.as_object_mut() {
         map.remove("numberingRule");
@@ -894,6 +901,7 @@ fn in_place(
             detail,
             changes,
             after,
+            replaces: None,
         });
         *next
     };
@@ -906,7 +914,7 @@ fn in_place(
             after.clone(),
         )),
         Some((body, row)) => {
-            let current = without_numbering(body);
+            let current = without_numbering(&normalise::as_in(r.kind, body, desired));
             if digest(&current) != digest(&file) {
                 let changes = diff::structural(&current, &file);
                 let status = text(body, "status").unwrap_or_else(|| "live".into());

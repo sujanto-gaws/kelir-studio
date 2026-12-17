@@ -16,9 +16,9 @@ use crate::{
     Cli, Format, Target, authenticated, parse_refs, print_violations, require_app, tenant_label,
 };
 
-/// What `plan` and `apply` both take to make a plan.
-#[derive(clap::Args)]
-pub struct PlanFlags {
+/// What every command that plans takes.
+#[derive(clap::Args, Clone)]
+pub struct Scope {
     /// Just this definition, as <kind>/<key> (repeatable)
     #[arg(long, value_name = "KIND/KEY")]
     pub only: Vec<String>,
@@ -28,6 +28,13 @@ pub struct PlanFlags {
     /// Plan over a live revision someone else published since
     #[arg(long)]
     pub replace_drifted: bool,
+}
+
+/// What `plan` and `apply` take besides.
+#[derive(clap::Args)]
+pub struct PlanFlags {
+    #[command(flatten)]
+    pub scope: Scope,
     /// Plan over drafts that were not written from this workspace
     #[arg(long)]
     pub replace_drafts: bool,
@@ -49,9 +56,10 @@ pub async fn command(
         print_violations(cli, &report, false);
         return Ok(2);
     }
-    scope(&app, &flags.only)?;
+    scope(&app, &flags.scope.only)?;
     let (target, _) = authenticated(cli, Some(&app)).await?;
-    let (plan, account) = fresh(&app, &target, flags).await?;
+    let (plan, me) = fresh(&app, &target, flags, false).await?;
+    let account = me.username;
     if let Some(out) = out {
         let json = file::to_bytes(&plan, &header(&app, &target, account.clone())?);
         fs::write(out, &json).map_err(|e| {
@@ -81,15 +89,20 @@ pub async fn command(
     })
 }
 
-/// A plan made now, and the username it was made as.
-pub async fn fresh(app: &App, target: &Target, flags: &PlanFlags) -> Result<(Plan, String)> {
-    let refs = scope(app, &flags.only)?;
+/// A plan made now, and whom it was made as.
+pub async fn fresh(
+    app: &App,
+    target: &Target,
+    flags: &PlanFlags,
+    to_publish: bool,
+) -> Result<(Plan, Me)> {
+    let refs = scope(app, &flags.scope.only)?;
     if flags.verify {
         plan::require_dry_run(&target.client).await?;
     }
     let me = Me::load(&target.client).await?;
-    let account = me.username.clone();
-    Ok((make(app, target, &refs, me, flags).await?, account))
+    let plan = make(app, target, &refs, me.clone(), flags, to_publish).await?;
+    Ok((plan, me))
 }
 
 pub fn print_json(app: &App, target: &Target, plan: &Plan, account: String) -> Result<()> {
@@ -135,6 +148,7 @@ async fn make(
     refs: &[DefRef],
     me: Me,
     flags: &PlanFlags,
+    to_publish: bool,
 ) -> Result<Plan> {
     let index = RemoteIndex::load(&target.client).await?;
     let owner = Owner::find(&target.client, &me, target.env.account.as_deref()).await?;
@@ -157,9 +171,10 @@ async fn make(
         refused: BTreeMap::new(),
     };
     let opts = PlanOptions {
-        adopt: flags.adopt,
-        replace_drifted: flags.replace_drifted,
+        adopt: flags.scope.adopt,
+        replace_drifted: flags.scope.replace_drifted,
         replace_drafts: flags.replace_drafts,
+        to_publish,
     };
     plan::make(&target.client, facts, &opts, flags.verify).await
 }

@@ -245,6 +245,12 @@ impl Client {
         self.save(self.api(path), body, put).await
     }
 
+    pub async fn delete(&self, path: &str) -> Result<()> {
+        let req = self.authed(self.http.delete(self.api(path)));
+        let resp = self.send(req).await?;
+        self.read(resp).await.map(drop)
+    }
+
     async fn save(&self, url: Url, body: &Value, put: bool) -> Result<Value> {
         let req = if put {
             self.http.put(url)

@@ -53,6 +53,8 @@ pub struct State {
     pub dry_run_documented: bool,
     /// Keys whose revisions were all deleted: Kelir answers a create with 409.
     pub retired_keys: Vec<String>,
+    /// Document types with documents that pinned no form.
+    pub unpinned: Vec<String>,
     /// Details a save is refused with, for every save.
     pub refuse_saves: Option<Value>,
     /// Where a run is cut short, by the number of the write.
@@ -315,28 +317,48 @@ fn router(state: Shared) -> Router {
         )
         .route(
             "/api/v1/rad/lists",
-            get(|s, h, q| listing(s, h, q, Coll::Lists)),
+            get(|s, h, q| listing(s, h, q, Coll::Lists))
+                .post(|s, h, b| put_in_place(s, h, b, Coll::Lists, None)),
         )
         .route(
             "/api/v1/rad/lists/{id}",
-            get(|s, h, p| one(s, h, p, Coll::Lists)),
+            get(|s, h, p| one(s, h, p, Coll::Lists)).put(|s, h, Path(id): Path<String>, b| {
+                put_in_place(s, h, b, Coll::Lists, Some(id))
+            }),
         )
         .route(
             "/api/v1/document-types",
-            get(|s, h, q| listing(s, h, q, Coll::Types)),
+            get(|s, h, q| listing(s, h, q, Coll::Types))
+                .post(|s, h, b| put_in_place(s, h, b, Coll::Types, None)),
         )
         .route(
             "/api/v1/document-types/{id}",
-            get(|s, h, p| one(s, h, p, Coll::Types)),
+            get(|s, h, p| one(s, h, p, Coll::Types)).put(|s, h, Path(id): Path<String>, b| {
+                put_in_place(s, h, b, Coll::Types, Some(id))
+            }),
         )
-        .route("/api/v1/document-types/{id}/numbering-rule", get(numbering))
+        .route(
+            "/api/v1/document-types/{id}/numbering-rule",
+            get(numbering).put(set_rule).delete(clear_rule),
+        )
+        .route(
+            "/api/v1/rad/forms/{id}/publish",
+            post(|s, h, p| go_live(s, h, p, Coll::Forms)),
+        )
+        .route(
+            "/api/v1/workflow/definitions/{id}/publication",
+            post(|s, h, p| go_live(s, h, p, Coll::Workflows)),
+        )
         .route(
             "/api/v1/rad/menus",
-            get(|s, h, q| listing(s, h, q, Coll::Menus)),
+            get(|s, h, q| listing(s, h, q, Coll::Menus))
+                .post(|s, h, b| put_in_place(s, h, b, Coll::Menus, None)),
         )
         .route(
             "/api/v1/rad/menus/{id}",
-            get(|s, h, p| one(s, h, p, Coll::Menus)),
+            get(|s, h, p| one(s, h, p, Coll::Menus)).put(|s, h, Path(id): Path<String>, b| {
+                put_in_place(s, h, b, Coll::Menus, Some(id))
+            }),
         )
         .fallback(|| async { StatusCode::NOT_FOUND.into_response() })
         .with_state(state)
@@ -562,10 +584,17 @@ async fn listing(
         .iter()
         .filter(|row| {
             search.as_ref().is_none_or(|term| {
-                ["formKey", "workflowKey", "title", "name"]
-                    .iter()
-                    .filter_map(|f| row[*f].as_str())
-                    .any(|v| v.to_lowercase().contains(term))
+                [
+                    "formKey",
+                    "workflowKey",
+                    "listKey",
+                    "typeCode",
+                    "title",
+                    "name",
+                ]
+                .iter()
+                .filter_map(|f| row[*f].as_str())
+                .any(|v| v.to_lowercase().contains(term))
             })
         })
         .map(|row| {
@@ -897,4 +926,253 @@ async fn numbering(
             json!([]),
         ),
     }
+}
+
+fn invalid(path: &str, code: &str) -> Response {
+    refuse(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "VALIDATION_ERROR",
+        "Validation failed",
+        json!([ { "path": path, "rule": "r", "code": code, "message": "refused" } ]),
+    )
+}
+
+/// Ends a stored write: counted, then whoever meddles, then the answer.
+fn answer(s: &mut State, status: StatusCode, row: Value) -> Response {
+    let lost = s.fails(Fault::After);
+    s.stored();
+    if lost {
+        return unavailable();
+    }
+    if status == StatusCode::NO_CONTENT {
+        return status.into_response();
+    }
+    (status, axum::Json(json!({ "success": true, "data": row }))).into_response()
+}
+
+/// Kelir's publish of a form or workflow: a draft only, by the caller.
+async fn go_live(
+    AxState(s): AxState<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    coll: Coll,
+) -> Response {
+    let mut s = s.lock().unwrap();
+    count(&mut s, &format!("publish {}", coll.name()));
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    let Some(at) = coll.rows(&s).iter().position(|r| r["id"] == id.as_str()) else {
+        return refuse(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found", json!([]));
+    };
+    if coll.rows(&s)[at]["status"] != "DRAFT" {
+        return refuse(StatusCode::CONFLICT, "CONFLICT", "only a draft", json!([]));
+    }
+    if s.fails(Fault::Before) {
+        return unavailable();
+    }
+    s.writes += 1;
+    let now = s.now();
+    let row = &mut coll.rows_mut(&mut s)[at];
+    row["status"] = json!(match coll {
+        Coll::Forms => "PUBLISHED",
+        _ => "ACTIVE",
+    });
+    row["publishedBy"] = json!("u-1");
+    row["publishedAt"] = now.clone();
+    row["updatedAt"] = now;
+    let row = row.clone();
+    answer(&mut s, StatusCode::OK, row)
+}
+
+/// A create or update of a kind without revisions. Like Kelir's, an update
+/// leaves alone what is not sent, clears what is sent as `null`, and refuses a
+/// field it does not know.
+async fn put_in_place(
+    AxState(s): AxState<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+    coll: Coll,
+    id: Option<String>,
+) -> Response {
+    let mut s = s.lock().unwrap();
+    let what = if id.is_some() { "update" } else { "create" };
+    count(&mut s, &format!("{what} {}", coll.name()));
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    let (key, new) = match coll {
+        Coll::Lists => (
+            "listKey",
+            json!({ "listKey": null, "title": null, "entityId": null, "defaultSort": null,
+                    "pageSize": 20, "status": "ACTIVE", "columns": [], "filters": [] }),
+        ),
+        Coll::Menus => (
+            "menuKey",
+            json!({ "menuKey": null, "label": null, "icon": null, "parentMenuId": null,
+                    "routePath": null, "requiredPermission": null, "sortOrder": 0, "isEnabled": true }),
+        ),
+        _ => (
+            "typeCode",
+            json!({ "typeCode": null, "name": null, "description": null, "category": null,
+                    "formId": null, "listId": null, "defaultSecurityLevel": "INTERNAL",
+                    "retentionPolicyId": null, "targetEntityType": null, "status": "ACTIVE",
+                    "workflows": [] }),
+        ),
+    };
+    let mut body = body;
+    let expected = body
+        .as_object_mut()
+        .and_then(|b| b.remove("expectedWorkflows"));
+    if let Some(unknown) = body
+        .as_object()
+        .into_iter()
+        .flat_map(|b| b.keys())
+        .find(|f| new.get(*f).is_none() || (id.is_some() && *f == key))
+    {
+        return invalid(unknown, "UNKNOWN_FIELD");
+    }
+    let before = match &id {
+        None => {
+            if coll.rows(&s).iter().any(|r| r[key] == body[key]) {
+                return match coll {
+                    Coll::Menus => invalid("menuKey", "DUPLICATE"),
+                    _ => refuse(StatusCode::CONFLICT, "CONFLICT", "in use", json!([])),
+                };
+            }
+            None
+        }
+        Some(id) => match coll.rows(&s).iter().find(|r| r["id"] == id.as_str()) {
+            Some(row) => Some(row.clone()),
+            None => return refuse(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found", json!([])),
+        },
+    };
+    let old = before.clone().unwrap_or_else(|| new.clone());
+    if matches!(coll, Coll::Types) {
+        if id.is_some() && expected.as_ref().is_some_and(|e| *e != old["workflows"]) {
+            return refuse(
+                StatusCode::CONFLICT,
+                "DOCUMENT_TYPE_WORKFLOWS_CHANGED",
+                "the bindings changed",
+                json!([]),
+            );
+        }
+        // Only a reference that changes is checked.
+        let live = |rows: &[Value], id: &Value, status: &str| {
+            rows.iter().any(|r| r["id"] == *id && r["status"] == status)
+        };
+        if let Some(form) = body.get("formId").filter(|f| **f != old["formId"]) {
+            if !form.is_null() && !live(&s.forms, form, "PUBLISHED") {
+                return invalid("formId", "NOT_PUBLISHED");
+            }
+            if old["typeCode"]
+                .as_str()
+                .is_some_and(|t| s.unpinned.iter().any(|u| u == t))
+            {
+                return invalid("formId", "DOCUMENTS_WITHOUT_A_PINNED_FORM");
+            }
+        }
+        for b in body["workflows"].as_array().into_iter().flatten() {
+            let id = &b["workflowDefinitionId"];
+            if !live(&s.workflows, id, "ACTIVE") {
+                return invalid("workflows.0.workflowDefinitionId", "NOT_ACTIVE");
+            }
+        }
+    }
+    if let Some(parent) = body.get("parentMenuId").filter(|p| !p.is_null())
+        && !s.menus.iter().any(|m| m["id"] == *parent)
+    {
+        return invalid("parentMenuId", "NOT_FOUND");
+    }
+    if s.fails(Fault::Before) {
+        return unavailable();
+    }
+    s.writes += 1;
+    let mut row = old;
+    for (field, value) in body.as_object().into_iter().flatten() {
+        row[field] = value.clone();
+    }
+    for b in row["workflows"].as_array_mut().into_iter().flatten() {
+        for f in ["conditionExpression", "validFrom", "validTo"] {
+            if b.get(f).is_none() {
+                b[f] = Value::Null;
+            }
+        }
+    }
+    if let Some(bindings) = row.get_mut("workflows").and_then(Value::as_array_mut) {
+        bindings.sort_by_key(|b| b["priority"].as_i64());
+    }
+    row["updatedAt"] = s.now();
+    let status = if before.is_some() {
+        for r in coll.rows_mut(&mut s) {
+            if r["id"] == row["id"] {
+                *r = row.clone();
+            }
+        }
+        StatusCode::OK
+    } else {
+        row["id"] = json!(format!("{}-{}", coll.name(), coll.rows(&s).len() + 1));
+        row["createdAt"] = row["updatedAt"].clone();
+        if matches!(coll, Coll::Menus) {
+            row["source"] = json!("CONFIG");
+        }
+        coll.rows_mut(&mut s).push(row.clone());
+        StatusCode::CREATED
+    };
+    answer(&mut s, status, row)
+}
+
+async fn set_rule(
+    AxState(s): AxState<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    let mut s = s.lock().unwrap();
+    count(&mut s, "set rule");
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    if !body["ruleTemplate"]
+        .as_str()
+        .is_some_and(|t| t.contains("{sequence}"))
+    {
+        return invalid("ruleTemplate", "NO_SEQUENCE");
+    }
+    if s.fails(Fault::Before) {
+        return unavailable();
+    }
+    s.writes += 1;
+    // The counter is the tenant's, and stays.
+    let next = s
+        .numbering
+        .get(&id)
+        .map_or(json!(1), |r| r["nextSequence"].clone());
+    let mut rule = body;
+    rule["documentTypeId"] = json!(id);
+    rule["nextSequence"] = next;
+    rule["isActive"] = json!(true);
+    s.numbering.insert(id, rule.clone());
+    answer(&mut s, StatusCode::OK, rule)
+}
+
+async fn clear_rule(
+    AxState(s): AxState<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let mut s = s.lock().unwrap();
+    count(&mut s, "clear rule");
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    if !s.numbering.contains_key(&id) {
+        return refuse(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found", json!([]));
+    }
+    if s.fails(Fault::Before) {
+        return unavailable();
+    }
+    s.writes += 1;
+    s.numbering.remove(&id);
+    answer(&mut s, StatusCode::NO_CONTENT, Value::Null)
 }

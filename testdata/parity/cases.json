@@ -1,0 +1,1568 @@
+[
+  {
+    "id": "form_valid",
+    "kind": "form",
+    "note": "a field, a calculation and a container",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          }
+        },
+        {
+          "id": "b",
+          "role": "data",
+          "type": "number",
+          "key": "b",
+          "label": "b",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "+": [
+              {
+                "var": "a"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "id": "box",
+          "role": "layout",
+          "type": "panel",
+          "components": [
+            {
+              "id": "c",
+              "role": "data",
+              "type": "textfield",
+              "key": "c",
+              "label": "c",
+              "validation": {
+                "type": "string"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "refused": []
+  },
+  {
+    "id": "form_shape",
+    "kind": "form",
+    "note": "a component without its required members",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "key": "a"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0",
+        "code": "INVALID_DEFINITION"
+      }
+    ]
+  },
+  {
+    "id": "form_shape_nested",
+    "kind": "form",
+    "note": "a shape error inside columns",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "cols",
+          "role": "layout",
+          "type": "columns",
+          "columns": [
+            {
+              "components": [
+                {
+                  "key": "a"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0",
+        "code": "INVALID_DEFINITION"
+      },
+      {
+        "pointer": "/definition/components/0/columns/0/components/0",
+        "code": "INVALID_DEFINITION"
+      }
+    ]
+  },
+  {
+    "id": "form_not_an_object",
+    "kind": "form",
+    "note": "components is not an array",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": {
+        "a": 1
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components",
+        "code": "INVALID_DEFINITION"
+      }
+    ]
+  },
+  {
+    "id": "form_operator",
+    "kind": "form",
+    "note": "an operator a calculation may not use",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "launch": [
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0/calculate",
+        "code": "OPERATOR_NOT_REGISTERED"
+      }
+    ]
+  },
+  {
+    "id": "form_operator_conditional",
+    "kind": "form",
+    "note": "an operator a conditional may not use",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "conditional": {
+            "action": "show",
+            "logic": {
+              "launch": [
+                1
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0/conditional/logic",
+        "code": "OPERATOR_NOT_REGISTERED"
+      }
+    ]
+  },
+  {
+    "id": "form_sum_arity",
+    "kind": "form",
+    "note": "sum takes one array",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "sum": [
+              1,
+              2
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0/calculate",
+        "code": "SUM_TAKES_ONE_ARRAY"
+      }
+    ]
+  },
+  {
+    "id": "form_cycle",
+    "kind": "form",
+    "note": "two calculations that read each other",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "+": [
+              {
+                "var": "b"
+              },
+              1
+            ]
+          }
+        },
+        {
+          "id": "b",
+          "role": "data",
+          "type": "number",
+          "key": "b",
+          "label": "b",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "+": [
+              {
+                "var": "a"
+              },
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0",
+        "code": "CALCULATION_CYCLE"
+      }
+    ]
+  },
+  {
+    "id": "form_rule_unknown",
+    "kind": "form",
+    "note": "a validation rule no registry holds",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "rules": [
+            {
+              "rule": "nope"
+            }
+          ]
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0",
+        "code": "INVALID_DEFINITION"
+      },
+      {
+        "pointer": "/definition/components/0/rules/0",
+        "code": "INVALID_DEFINITION"
+      },
+      {
+        "pointer": "/definition/components/0/rules/0",
+        "code": "RULE_NOT_REGISTERED"
+      }
+    ]
+  },
+  {
+    "id": "form_pattern",
+    "kind": "form",
+    "note": "a pattern that does not compile",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "textfield",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "string",
+            "pattern": "("
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0/validation/pattern",
+        "code": "PATTERN_NOT_COMPILABLE"
+      }
+    ]
+  },
+  {
+    "id": "form_lookup_unknown",
+    "kind": "form",
+    "note": "a lookup source Kelir does not serve",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "lookup",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "string"
+          }
+        }
+      ],
+      "settings": {
+        "lookups": {
+          "a": "planet"
+        }
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/definition/settings/lookups/a",
+        "code": "LOOKUP_SOURCE_UNKNOWN"
+      }
+    ]
+  },
+  {
+    "id": "form_lookup_unbound",
+    "kind": "form",
+    "note": "a lookup field nothing binds",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "lookup",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0",
+        "code": "LOOKUP_SOURCE_MISSING"
+      }
+    ]
+  },
+  {
+    "id": "form_lookup_dotted",
+    "kind": "form",
+    "note": "a binding whose id holds a dot and a slash",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "textfield",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "string"
+          }
+        }
+      ],
+      "settings": {
+        "lookups": {
+          "cost.centre/x": "supplier"
+        }
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/definition/settings/lookups/cost.centre~1x",
+        "code": "LOOKUP_COMPONENT_NOT_FOUND"
+      }
+    ]
+  },
+  {
+    "id": "form_many",
+    "kind": "form",
+    "note": "several problems at once",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "key": "a"
+        },
+        {
+          "id": "b",
+          "role": "data",
+          "type": "number",
+          "key": "b",
+          "label": "b",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "launch": [
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0",
+        "code": "INVALID_DEFINITION"
+      },
+      {
+        "pointer": "/definition/components/1/calculate",
+        "code": "OPERATOR_NOT_REGISTERED"
+      }
+    ]
+  },
+  {
+    "id": "form_path_computed",
+    "kind": "form",
+    "note": "publish only: a path worked out as the rule runs",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "var": {
+              "+": [
+                1,
+                2
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0/calculate",
+        "code": "EXPRESSION_PATH_COMPUTED"
+      }
+    ]
+  },
+  {
+    "id": "form_whole_record_display",
+    "kind": "form",
+    "note": "publish only: a display's calculation reading the whole record",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "shown",
+          "role": "display",
+          "type": "text",
+          "calculate": {
+            "+": [
+              {
+                "var": ""
+              },
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0/calculate",
+        "code": "EXPRESSION_PATH_COMPUTED"
+      }
+    ]
+  },
+  {
+    "id": "form_whole_record",
+    "kind": "form",
+    "note": "a data field's calculation reading the whole record, itself included",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "+": [
+              {
+                "var": ""
+              },
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/0",
+        "code": "CALCULATION_CYCLE"
+      }
+    ]
+  },
+  {
+    "id": "form_draft_and_publish",
+    "kind": "form",
+    "note": "a save error hides a publish error",
+    "definition": {
+      "formId": "parity_form",
+      "version": "2.0.1",
+      "components": [
+        {
+          "id": "a",
+          "role": "data",
+          "type": "number",
+          "key": "a",
+          "label": "a",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "var": {
+              "+": [
+                1,
+                2
+              ]
+            }
+          }
+        },
+        {
+          "id": "b",
+          "role": "data",
+          "type": "number",
+          "key": "b",
+          "label": "b",
+          "validation": {
+            "type": "number"
+          },
+          "calculate": {
+            "launch": [
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/components/1/calculate",
+        "code": "OPERATOR_NOT_REGISTERED"
+      }
+    ]
+  },
+  {
+    "id": "wf_valid",
+    "kind": "workflow",
+    "note": "three states, a task and two transitions",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": []
+  },
+  {
+    "id": "wf_shape",
+    "kind": "workflow",
+    "note": "transitions is missing",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition",
+        "code": "INVALID_DEFINITION"
+      },
+      {
+        "pointer": "/definition/states",
+        "code": "DEAD_END_STATE"
+      },
+      {
+        "pointer": "/definition/states",
+        "code": "UNREACHABLE_STATE"
+      }
+    ]
+  },
+  {
+    "id": "wf_undeclared_state",
+    "kind": "workflow",
+    "note": "a transition to a state nobody declares",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "NOWHERE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/states",
+        "code": "DEAD_END_STATE"
+      },
+      {
+        "pointer": "/definition/states",
+        "code": "UNREACHABLE_STATE"
+      },
+      {
+        "pointer": "/definition/transitions/1/to",
+        "code": "UNDECLARED_STATE"
+      }
+    ]
+  },
+  {
+    "id": "wf_duplicate_state",
+    "kind": "workflow",
+    "note": "two states with one code",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/states/3/code",
+        "code": "DUPLICATE_STATE"
+      }
+    ]
+  },
+  {
+    "id": "wf_unreachable",
+    "kind": "workflow",
+    "note": "a state no transition reaches",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        },
+        {
+          "code": "LOST",
+          "name": "Lost",
+          "mapsToDocumentStatus": "CANCELLED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/states",
+        "code": "UNREACHABLE_STATE"
+      }
+    ]
+  },
+  {
+    "id": "wf_dead_end",
+    "kind": "workflow",
+    "note": "a state with no way out",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/states",
+        "code": "DEAD_END_STATE"
+      },
+      {
+        "pointer": "/definition/states",
+        "code": "UNREACHABLE_STATE"
+      }
+    ]
+  },
+  {
+    "id": "wf_initial_undeclared",
+    "kind": "workflow",
+    "note": "an initial state nobody declares",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "NOWHERE",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/initialState",
+        "code": "UNDECLARED_STATE"
+      }
+    ]
+  },
+  {
+    "id": "wf_operator",
+    "kind": "workflow",
+    "note": "an operator a condition may not use",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER",
+          "condition": {
+            "launch": [
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/transitions/1/condition",
+        "code": "OPERATOR_NOT_REGISTERED"
+      }
+    ]
+  },
+  {
+    "id": "wf_service_task",
+    "kind": "workflow",
+    "note": "a service task, which the engine performs",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            },
+            "taskType": "SERVICE_TASK"
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": []
+  },
+  {
+    "id": "wf_task_type",
+    "kind": "workflow",
+    "note": "a task type JWSS does not name",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            },
+            "taskType": "NAP_TASK"
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/states/1/task/taskType",
+        "code": "INVALID_DEFINITION"
+      },
+      {
+        "pointer": "/definition/states/1/task/taskType",
+        "code": "TASK_TYPE_NOT_PERFORMED"
+      }
+    ]
+  },
+  {
+    "id": "wf_assignee",
+    "kind": "workflow",
+    "note": "an assignee type Kelir cannot resolve",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "MANAGER_OF_OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/states/1/task/assignment/assigneeType",
+        "code": "ASSIGNEE_TYPE_NOT_RESOLVABLE"
+      }
+    ]
+  },
+  {
+    "id": "wf_handler",
+    "kind": "workflow",
+    "note": "a guard naming a handler that does not exist",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER",
+          "guards": [
+            {
+              "hook": "beforeTransition",
+              "handler": "core:nope"
+            }
+          ]
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/transitions/0/guards/0/handler",
+        "code": "HANDLER_NOT_FOUND"
+      },
+      {
+        "pointer": "/definition/transitions/0/guards/0/hook",
+        "code": "HOOK_NAME_MISMATCH"
+      }
+    ]
+  },
+  {
+    "id": "wf_role_scope",
+    "kind": "workflow",
+    "note": "publish only: a department scope on a ROLE rule",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": {
+            "assigneeType": "ROLE",
+            "roleCode": "NO_SUCH_ROLE",
+            "departmentScope": "IT"
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/transitions/1/allowedBy/departmentScope",
+        "code": "ROLE_TAKES_NO_SCOPE"
+      }
+    ]
+  },
+  {
+    "id": "wf_path_not_built",
+    "kind": "workflow",
+    "note": "publish only: a condition path the engine does not build",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER",
+          "condition": {
+            "==": [
+              {
+                "var": "document.colour"
+              },
+              1
+            ]
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/transitions/1/condition",
+        "code": "CONDITION_PATH_NOT_BUILT"
+      }
+    ]
+  },
+  {
+    "id": "wf_path_computed",
+    "kind": "workflow",
+    "note": "publish only: a path worked out as the condition runs",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "OWNER",
+          "condition": {
+            "var": {
+              "if": [
+                true,
+                "a",
+                "b"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/definition/transitions/1/condition",
+        "code": "CONDITION_PATH_COMPUTED"
+      }
+    ]
+  },
+  {
+    "id": "wf_dead_role",
+    "kind": "workflow",
+    "note": "a role the tenant does not have: only Kelir refuses it (ROLE_NOT_LIVE)",
+    "definition": {
+      "workflowKey": "parity_flow",
+      "version": "1.0.0",
+      "name": "Parity",
+      "initialState": "DRAFT",
+      "states": [
+        {
+          "code": "DRAFT",
+          "name": "Draft",
+          "mapsToDocumentStatus": "DRAFT"
+        },
+        {
+          "code": "REVIEW",
+          "name": "Review",
+          "mapsToDocumentStatus": "IN_REVIEW",
+          "task": {
+            "taskDefinitionKey": "review",
+            "taskName": "Review",
+            "assignment": {
+              "assigneeType": "OWNER"
+            }
+          }
+        },
+        {
+          "code": "DONE",
+          "name": "Done",
+          "mapsToDocumentStatus": "COMPLETED",
+          "isFinal": true
+        }
+      ],
+      "transitions": [
+        {
+          "from": "DRAFT",
+          "to": "REVIEW",
+          "action": "SUBMIT",
+          "allowedBy": "OWNER"
+        },
+        {
+          "from": "REVIEW",
+          "to": "DONE",
+          "action": "APPROVE",
+          "allowedBy": "ROLE:NO_SUCH_ROLE"
+        }
+      ]
+    },
+    "refused": []
+  }
+]

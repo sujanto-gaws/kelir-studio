@@ -30,6 +30,34 @@ pub fn digest(bytes: &[u8]) -> String {
     out
 }
 
+/// `value` with every object's members in the order `model` has them, and
+/// members `model` lacks after those. Kelir stores definitions as `jsonb`,
+/// which keeps no member order, so what it returns is laid out like the file
+/// it is compared with or written over.
+pub fn in_order_of(value: &Value, model: &Value) -> Value {
+    match (value, model) {
+        (Value::Object(v), Value::Object(m)) => {
+            let shared = m.iter().filter_map(|(k, mv)| Some((k, v.get(k)?, mv)));
+            let mut out: serde_json::Map<String, Value> = shared
+                .map(|(k, vv, mv)| (k.clone(), in_order_of(vv, mv)))
+                .collect();
+            for (k, vv) in v {
+                if !m.contains_key(k) {
+                    out.insert(k.clone(), vv.clone());
+                }
+            }
+            Value::Object(out)
+        }
+        (Value::Array(v), Value::Array(m)) => Value::Array(
+            v.iter()
+                .enumerate()
+                .map(|(i, vv)| in_order_of(vv, m.get(i).unwrap_or(&Value::Null)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Order {
     /// The file's top-level object, which decides where order is preserved.
@@ -259,5 +287,17 @@ mod tests {
         let once = to_bytes(Some(Kind::Form), &v);
         let reparsed: Value = serde_json::from_slice(&once).unwrap();
         assert_eq!(to_bytes(Some(Kind::Form), &reparsed), once);
+    }
+
+    #[test]
+    fn a_remote_body_takes_the_files_member_order() {
+        let file = serde_json::json!({ "b": 1, "a": [ { "y": 1, "x": 2 } ], "gone": 0 });
+        let remote = serde_json::json!({ "a": [ { "x": 2, "y": 1 }, { "q": 1, "p": 2 } ], "b": 1, "new": 3 });
+        let out = in_order_of(&remote, &file);
+        assert_eq!(out, remote, "the content is untouched");
+        assert_eq!(
+            out.to_string(),
+            r#"{"b":1,"a":[{"y":1,"x":2},{"q":1,"p":2}],"new":3}"#
+        );
     }
 }

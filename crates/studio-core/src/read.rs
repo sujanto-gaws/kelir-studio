@@ -240,6 +240,7 @@ pub fn compare(app: &App, remotes: Vec<Remote>) -> Result<Vec<DefDiff>> {
         let path = r.path();
         let (state, changes, unified) = match (&local, &remote_body) {
             (Some(local), Some(remote)) => {
+                let remote = &canonical::in_order_of(remote, local);
                 let lb = canonical::to_bytes(Some(r.kind), local);
                 let rb = canonical::to_bytes(Some(r.kind), remote);
                 if lb == rb {

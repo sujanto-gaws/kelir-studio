@@ -295,8 +295,10 @@ impl Plan {
     }
 }
 
-pub fn digest(kind: Kind, body: &Value) -> String {
-    canonical::digest(&canonical::to_bytes(Some(kind), body))
+/// KARF §4.2. Members are sorted at every depth, a `definition`'s too: Kelir
+/// keeps no member order, so it cannot tell two definitions apart.
+pub fn digest(body: &Value) -> String {
+    canonical::digest(&canonical::to_bytes(None, body))
 }
 
 /// `.kelir/last-apply.<env>.json`. A hint only: a missing or unreadable file
@@ -561,7 +563,7 @@ fn versioned(
     plan: &mut Plan,
     go_live: &mut Vec<Action>,
 ) {
-    let want = digest(r.kind, desired);
+    let want = digest(desired);
     let label = |rev: &Revision| r.kind.revision_label(rev.revision);
     let none = Versions::default();
     let held = match held {
@@ -575,7 +577,7 @@ fn versioned(
     );
     let (older_drafts, published_by_us) = (held.older_drafts, held.published_by_us);
 
-    if draft.is_none() && live.is_some_and(|l| digest(r.kind, &l.body) == want) {
+    if draft.is_none() && live.is_some_and(|l| digest(&l.body) == want) {
         plan.no_op.push(r.clone());
         return;
     }
@@ -623,7 +625,7 @@ fn versioned(
 
     let from = live.map(|l| format!("{} → ", label(l))).unwrap_or_default();
     let (verb, base, detail) = match (draft, live.or(retired)) {
-        (Some(f), _) if digest(r.kind, &f.body) == want => {
+        (Some(f), _) if digest(&f.body) == want => {
             let changes = live
                 .map(|l| diff::structural(&l.body, desired))
                 .unwrap_or_default();
@@ -640,7 +642,7 @@ fn versioned(
             return;
         }
         (Some(f), _) => {
-            let own = facts.last_apply.get(r) == Some(&digest(r.kind, &f.body));
+            let own = facts.last_apply.get(r) == Some(&digest(&f.body));
             if !own && !opts.replace_drafts {
                 plan.block(
                     r,
@@ -788,7 +790,7 @@ fn in_place(
             Pin::InPlace {
                 id: id.clone(),
                 updated_at: updated_at.clone(),
-                digest: digest(r.kind, body),
+                digest: digest(body),
                 workflows: (r.kind == Kind::DocumentType)
                     .then(|| row.get("workflows").cloned().unwrap_or(json!([]))),
             },
@@ -830,7 +832,7 @@ fn in_place(
         return;
     }
 
-    let want = digest(r.kind, desired);
+    let want = digest(desired);
     let file = without_numbering(desired);
     let mut push = |plan: &mut Plan, verb, detail: String, changes, after: Vec<usize>| {
         *next += 1;
@@ -856,7 +858,7 @@ fn in_place(
         )),
         Some((body, row)) => {
             let current = without_numbering(body);
-            if digest(r.kind, &current) != digest(r.kind, &file) {
+            if digest(&current) != digest(&file) {
                 let changes = diff::structural(&current, &file);
                 let status = text(body, "status").unwrap_or_else(|| "live".into());
                 Some(push(plan, Verb::Update, status, changes, after.clone()))

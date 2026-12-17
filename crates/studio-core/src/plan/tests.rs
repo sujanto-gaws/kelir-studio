@@ -113,10 +113,7 @@ fn drafts_then_goes_live(plan: &Plan, verb: Verb) {
     );
     assert_eq!(plan.publish[0].after, vec![1]);
     assert_eq!(plan.publish[0].pin, None, "its draft does not exist yet");
-    assert_eq!(
-        plan.publish[0].desired_digest,
-        digest(Kind::Form, &form("New"))
-    );
+    assert_eq!(plan.publish[0].desired_digest, digest(&form("New")));
 }
 
 fn is_no_op(plan: &Plan) {
@@ -206,15 +203,13 @@ fn the_apps_own_draft_is_updated_and_a_foreign_one_blocks() {
     drafts_then_goes_live(&w.plan(), Verb::UpdateDraft);
 
     w.1.replace_drafts = false;
-    w.0.last_apply
-        .insert(form_ref(), digest(Kind::Form, &form("Draft")));
+    w.0.last_apply.insert(form_ref(), digest(&form("Draft")));
     let plan = w.plan();
     drafts_then_goes_live(&plan, Verb::UpdateDraft);
     assert!(matches!(&plan.apply[0].pin, Some(Pin::Versioned { id, .. }) if id == "f-8"));
 
     // Someone edited it since this workspace wrote it.
-    w.0.last_apply
-        .insert(form_ref(), digest(Kind::Form, &form("Before")));
+    w.0.last_apply.insert(form_ref(), digest(&form("Before")));
     assert_eq!(codes(&w.plan()), vec!["KS-PLAN-203"]);
 }
 

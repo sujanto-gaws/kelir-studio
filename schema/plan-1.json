@@ -49,7 +49,7 @@
       "description": "How many of each action, and how many definitions are unchanged or blocked.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["create", "revise", "update-draft", "go-live", "update", "rebind", "numbering", "no-op", "blocked"],
+      "required": ["create", "revise", "update-draft", "go-live", "update", "rebind", "numbering", "deprecate", "no-op", "blocked"],
       "properties": {
         "create": { "$ref": "#/$defs/count" },
         "revise": { "$ref": "#/$defs/count" },
@@ -58,6 +58,7 @@
         "update": { "$ref": "#/$defs/count" },
         "rebind": { "$ref": "#/$defs/count" },
         "numbering": { "$ref": "#/$defs/count" },
+        "deprecate": { "$ref": "#/$defs/count" },
         "no-op": { "$ref": "#/$defs/count" },
         "blocked": { "$ref": "#/$defs/count" }
       }
@@ -78,17 +79,18 @@
     "action": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["seq", "action", "ref", "desiredDigest", "detail", "changes", "after"],
+      "required": ["seq", "action", "ref", "detail", "changes", "after"],
       "properties": {
         "seq": { "description": "Its place in the run, across both phases.", "type": "integer", "minimum": 1 },
-        "action": { "enum": ["create", "revise", "update-draft", "go-live", "update", "rebind", "numbering"] },
+        "action": { "enum": ["create", "revise", "update-draft", "go-live", "update", "rebind", "numbering", "deprecate"] },
         "ref": { "$ref": "#/$defs/ref" },
         "pin": { "$ref": "#/$defs/pin" },
-        "desiredDigest": { "description": "The digest of the definition's canonical file.", "$ref": "#/$defs/digest" },
+        "desiredDigest": { "description": "The digest of the definition's canonical file; absent for a `deprecate`.", "$ref": "#/$defs/digest" },
         "detail": { "type": "string" },
         "changes": { "type": "array", "items": { "$ref": "#/$defs/change" } },
         "after": { "description": "The `seq` of each action that must finish first.", "type": "array", "items": { "type": "integer", "minimum": 1 } },
-        "replaces": { "description": "For a `go-live`, the live revision it takes over from; absent when nothing is live.", "type": "integer" }
+        "replaces": { "description": "For a `go-live`, the live revision it takes over from; absent when nothing is live.", "type": "integer" },
+        "superseded": { "description": "For a `deprecate`, that a newer live revision must remain.", "type": "boolean" }
       }
     },
     "pin": {

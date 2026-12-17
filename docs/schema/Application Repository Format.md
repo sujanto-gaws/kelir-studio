@@ -223,6 +223,7 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 - **R-21** `retentionPolicyId` is not a KARF property; a remote document type that sets it cannot be pulled in v1 (`KS-PULL-009`, K11).
 - **R-22** `numberingRule.nextSequence` MUST NOT appear: it is the tenant's running counter, not configuration, and it differs per tenant (`KS-WSP-009`). Kelir keeps counters in a separate table, so omitting it resets nothing; the server-owned `id`, `documentTypeId`, `sequenceKey` and `isActive` are likewise never written.
 - **R-23** Exactly one binding MUST have no `conditionExpression`, and it MUST have the lowest `priority` number of all bindings (`KS-VAL-130`). Current Kelir does not evaluate conditions: at submit it takes the single highest-priority active binding, and if that binding has a condition it starts no workflow and only logs a warning. `validate` therefore also warns on every `conditionExpression` (`KS-VAL-131`) until Kelir routes by condition; DTDS's condition-based selection is not yet implemented.
+- **R-35** `typeCode` SHOULD have no lower-case ASCII letter (`KS-VAL-132`, warning). Kelir after `v1.0.0` stores a new type's code in capitals, so a file that spells it otherwise does not find its type again.
 
 ```json
 {
@@ -341,6 +342,7 @@ R-31 and R-32 are proposed into PMS 1.1.0 with K7, because PMS 1.0.0 leaves both
 | `KS-VAL-120` | R-20 | Tenant-specific user assignment |
 | `KS-VAL-130` | R-23 | Not exactly one unconditional binding, or it is not the lowest priority number |
 | `KS-VAL-131` | R-23 | A binding condition that current Kelir will not evaluate (warning) |
+| `KS-VAL-132` | R-35 | A type code not in capitals (warning) |
 | `KS-VAL-140` | R-25 | List column or filter the renderer will not accept |
 | `KS-VAL-150` / `151` | R-26 / R-27 | Menu cycle or depth; menu route names an unknown list |
 

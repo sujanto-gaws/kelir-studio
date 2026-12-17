@@ -49,6 +49,7 @@ impl World {
                 },
                 last_apply: BTreeMap::new(),
                 refused: BTreeMap::new(),
+                retire: Default::default(),
             },
             PlanOptions::default(),
         )

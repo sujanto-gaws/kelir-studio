@@ -4,7 +4,7 @@ mod common;
 
 use std::fs;
 
-use common::{World, edit, ours, relabel_the_form, text};
+use common::{World, edit, ours, relabel_the_form, text, types_name_only_live};
 use kelir_stub::{Fault, State};
 use serde_json::{Value, json};
 
@@ -34,19 +34,6 @@ fn run(w: &World, args: &[&str]) -> (i32, String) {
 
 fn writes(w: &World) -> usize {
     w.stub.state.lock().unwrap().writes
-}
-
-/// ADR-0007's order: at every moment, what a document type names is live.
-fn types_name_only_live(s: &State) {
-    let live = |rows: &[Value], id: &Value, status: &str| {
-        rows.iter().any(|r| r["id"] == *id && r["status"] == status)
-    };
-    for t in &s.document_types {
-        assert!(t["formId"].is_null() || live(&s.forms, &t["formId"], "PUBLISHED"));
-        for b in t["workflows"].as_array().unwrap() {
-            assert!(live(&s.workflows, &b["workflowDefinitionId"], "ACTIVE"));
-        }
-    }
 }
 
 /// One change to each kind, and to the numbering rule, staged and not live.
@@ -173,8 +160,8 @@ fn a_run_cut_short_at_any_write_converges() {
             assert_eq!(code, 4, "{at} {fault:?}: {said}");
             let live = match at {
                 1 => "nothing live has changed".into(),
-                2 => "1 change went live".into(),
-                n => format!("{} changes went live", n - 1),
+                2 => "1 change made".into(),
+                n => format!("{} changes made", n - 1),
             };
             assert!(
                 said.contains(&format!("Stopped on dev; {live}.")),

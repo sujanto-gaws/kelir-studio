@@ -17,7 +17,7 @@ use studio_core::validate as validation;
 use studio_core::workspace::App;
 use studio_core::{KsError, Result};
 
-use crate::plan::{PlanFlags, fresh, print_json, print_text};
+use crate::plan::{PlanFlags, deprecation, fresh, print_json, print_text};
 use crate::{
     Cli, Format, Target, authenticated, authenticated_to, no_input, print_violations, prompt,
     report_error, require_app,
@@ -38,17 +38,7 @@ pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
         print_violations(cli, &report, false);
         return Ok(2);
     }
-    let can_ask = !no_input(cli) && cli.format == Format::Text && std::io::stdin().is_terminal();
-    if !args.auto_approve && !can_ask {
-        return Err(KsError::new(
-            "KS-USAGE-007",
-            format!(
-                "`kelir {}` asks before it writes, and cannot ask here",
-                args.phase.name()
-            ),
-        )
-        .with_hint("pass --auto-approve to write without asking"));
-    }
+    can_ask(cli, args.phase, args.auto_approve)?;
     let publishing = args.phase == Phase::Publish;
     let (target, mut plan, me) = match args.plan {
         Some(path) => saved(cli, &app, path, args).await?,
@@ -67,13 +57,7 @@ pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
             me.username
         ));
     }
-    if cli.format == Format::Text {
-        print_text(cli, &app, &target, &plan)?;
-    }
-    if !plan.blocked.is_empty() {
-        if cli.format == Format::Json {
-            print_json(&app, &target, &plan, me.username)?;
-        }
+    if show(cli, &app, &target, &plan, me)? {
         return Ok(4);
     }
     if publishing && args.plan.is_none() && !plan.apply.is_empty() {
@@ -84,12 +68,68 @@ pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
         )
         .with_hint("run `kelir apply` first; nothing was written"));
     }
-    let writes = args.phase.actions(&plan).len();
-    if writes > 0 && !args.auto_approve && !confirm(&target, args.phase, writes)? {
+    confirmed(cli, &app, &target, &plan, args.phase, args.auto_approve).await
+}
+
+/// `kelir deprecate`: one definition goes out of use.
+pub async fn deprecate(cli: &Cli, r: &DefRef, adopt: bool, auto_approve: bool) -> Result<u8> {
+    let app = require_app(cli)?;
+    if app.externals()?.contains(r) {
+        return Err(KsError::new(
+            "KS-USAGE-009",
+            format!("{r} is external to this app, which must not change it"),
+        )
+        .with_hint("deprecate it from the app that owns it, or in Kelir"));
+    }
+    can_ask(cli, Phase::Deprecate, auto_approve)?;
+    let (target, _) = authenticated(cli, Some(&app)).await?;
+    let (plan, me) = deprecation(&app, &target, r, adopt).await?;
+    if show(cli, &app, &target, &plan, me)? {
+        return Ok(4);
+    }
+    confirmed(cli, &app, &target, &plan, Phase::Deprecate, auto_approve).await
+}
+
+fn can_ask(cli: &Cli, phase: Phase, auto_approve: bool) -> Result<()> {
+    let can = !no_input(cli) && cli.format == Format::Text && std::io::stdin().is_terminal();
+    if auto_approve || can {
+        return Ok(());
+    }
+    Err(KsError::new(
+        "KS-USAGE-007",
+        format!(
+            "`kelir {}` asks before it writes, and cannot ask here",
+            phase.name()
+        ),
+    )
+    .with_hint("pass --auto-approve to write without asking"))
+}
+
+/// Prints the plan, and says whether anything blocks it.
+fn show(cli: &Cli, app: &App, target: &Target, plan: &Plan, me: Me) -> Result<bool> {
+    let blocked = !plan.blocked.is_empty();
+    match cli.format {
+        Format::Text => print_text(cli, app, target, plan)?,
+        Format::Json if blocked => print_json(app, target, plan, me.username)?,
+        Format::Json => {}
+    }
+    Ok(blocked)
+}
+
+async fn confirmed(
+    cli: &Cli,
+    app: &App,
+    target: &Target,
+    plan: &Plan,
+    phase: Phase,
+    auto_approve: bool,
+) -> Result<u8> {
+    let writes = phase.actions(plan).len();
+    if writes > 0 && !auto_approve && !confirm(target, phase, writes)? {
         eprintln!("Not confirmed. Nothing was written.");
         return Ok(1);
     }
-    run(cli, &app, &target, &plan, args.phase).await
+    run(cli, app, target, plan, phase).await
 }
 
 /// A saved plan, held against this workspace, this environment and this
@@ -111,7 +151,7 @@ async fn saved(cli: &Cli, app: &App, path: &Path, args: &Args<'_>) -> Result<(Ta
     let mut plan = saved.plan;
     let missing = match args.phase {
         Phase::Apply => plan::missing_to_apply(&plan, &me),
-        Phase::Publish => plan::missing_to_publish(&plan, &me),
+        _ => plan::missing_to_publish(&plan, &me),
     };
     plan.blocked.extend(missing);
     Ok((target, plan, me))
@@ -122,6 +162,7 @@ fn confirm(target: &Target, phase: Phase, writes: usize) -> Result<bool> {
     let (verb, effect) = match phase {
         Phase::Apply => ("stage", ""),
         Phase::Publish => ("publish", " Users see it at once."),
+        Phase::Deprecate => ("deprecate with", " Users see it at once."),
     };
     let what = format!(
         "{writes} change{} on {}",
@@ -138,6 +179,7 @@ fn confirm(target: &Target, phase: Phase, writes: usize) -> Result<bool> {
         let verb = match phase {
             Phase::Apply => "Stage",
             Phase::Publish => "Publish",
+            Phase::Deprecate => "Deprecate with",
         };
         let answer = prompt(&format!("{verb} {what}?{effect} [y/N] "))?;
         Ok(matches!(answer.to_lowercase().as_str(), "y" | "yes"))
@@ -188,7 +230,7 @@ async fn run(cli: &Cli, app: &App, target: &Target, plan: &Plan, phase: Phase) -
 fn revision(phase: Phase, d: &Done) -> String {
     let draft = match phase {
         Phase::Apply => "draft ",
-        Phase::Publish => "",
+        _ => "",
     };
     d.revision.map_or(String::new(), |r| {
         format!("  {draft}{}", d.r.kind.revision_label(r))
@@ -204,13 +246,18 @@ fn print_report(cli: &Cli, target: &Target, report: &Report) {
     }
     let env = &target.env.name;
     let done = report.done.len();
-    let publishing = report.phase == Phase::Publish;
+    let publishing = report.phase != Phase::Apply;
     let s = if done == 1 { "" } else { "s" };
     if report.failed.is_none() && !report.interrupted {
         if cli.quiet {
         } else if done == 0 {
-            let verb = if publishing { "publish" } else { "stage" };
+            let verb = match report.phase {
+                Phase::Apply => "stage",
+                p => p.name(),
+            };
             println!("Nothing to {verb} on {env}.");
+        } else if report.phase == Phase::Deprecate {
+            println!("Deprecated with {done} change{s} on {env}.");
         } else if publishing {
             println!("Published {done} change{s} on {env}.");
         } else {
@@ -228,7 +275,7 @@ fn print_report(cli: &Cli, target: &Target, report: &Report) {
         if !publishing || done == 0 {
             "nothing live has changed".to_string()
         } else {
-            format!("{done} change{s} went live")
+            format!("{done} change{s} made")
         }
     );
     // A document type and its numbering rule are two writes under one name.
@@ -251,7 +298,9 @@ fn print_report(cli: &Cli, target: &Target, report: &Report) {
     }
     // A stale plan says itself what to do.
     let stale = matches!(&report.failed, Some((_, e)) if ["KS-EXEC-301", "KS-EXEC-305"].contains(&e.code.as_str()));
-    if !stale {
+    if !stale && report.phase == Phase::Deprecate {
+        println!("Run the same command to carry on: what is done is not written twice.");
+    } else if !stale {
         println!(
             "Run `kelir {} --env {env}` to carry on: it plans again, and what is done is not written twice.",
             report.phase.name()

@@ -98,10 +98,12 @@ pub fn ours() -> State {
 }
 
 /// Every grant the app's writes and the tenant checks need.
-pub const GRANTS: [&str; 15] = [
+pub const GRANTS: [&str; 17] = [
     "rad:form:create",
     "rad:form:update",
     "rad:form:publish",
+    "rad:form:deprecate",
+    "workflow:definition:deprecate",
     "workflow:definition:create",
     "workflow:definition:update",
     "workflow:definition:publish",
@@ -129,4 +131,21 @@ pub fn relabel_the_form(w: &World) {
         "\"label\": \"Items\"",
         "\"label\": \"Goods\"",
     );
+}
+
+/// ADR-0007's order: at every moment, what a document type in use names is live.
+pub fn types_name_only_live(s: &State) {
+    let live = |rows: &[Value], id: &Value, status: &str| {
+        rows.iter().any(|r| r["id"] == *id && r["status"] == status)
+    };
+    for t in s
+        .document_types
+        .iter()
+        .filter(|t| t["status"] != "DEPRECATED")
+    {
+        assert!(t["formId"].is_null() || live(&s.forms, &t["formId"], "PUBLISHED"));
+        for b in t["workflows"].as_array().unwrap() {
+            assert!(live(&s.workflows, &b["workflowDefinitionId"], "ACTIVE"));
+        }
+    }
 }

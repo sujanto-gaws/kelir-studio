@@ -655,6 +655,7 @@ fn check_definition(l: &Loaded, known: &BTreeSet<DefRef>, report: &mut Report) {
                 }
             }
             check_bindings(file, &bindings, report);
+            check_type_code(file, &l.body, report);
         }
         Kind::List => {
             const FILTER_KEYS: [&str; 5] =
@@ -754,6 +755,24 @@ fn user_assignments(v: &Value, at: &str, out: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// R-35: Kelir after `v1.0.0` stores a new type's code in ASCII capitals, and a
+/// file that spells it otherwise never finds its type again.
+fn check_type_code(file: &str, body: &Map<String, Value>, report: &mut Report) {
+    if let Some(code) = body.get("typeCode").and_then(Value::as_str)
+        && code.contains(|c: char| c.is_ascii_lowercase())
+    {
+        report.warn(
+            "KS-VAL-132",
+            file,
+            "/typeCode",
+            format!(
+                "newer Kelir stores a new type's code as `{}`; write it so (KARF R-35)",
+                code.to_ascii_uppercase()
+            ),
+        );
     }
 }
 
@@ -1440,6 +1459,21 @@ mod tests {
             codes.contains(&c("KS-WSP-009", list, "/entityId")),
             "{codes:?}"
         );
+    }
+
+    #[test]
+    fn r35_a_type_code_not_in_capitals_is_a_warning() {
+        let f = Fixture::new();
+        assert!(!f.codes().iter().any(|v| v.0 == "KS-VAL-132"));
+        let mut report = Report::default();
+        let body = |code: &str| json!({ "typeCode": code }).as_object().unwrap().clone();
+        check_type_code("f", &body("PO_LOCAL-1"), &mut report);
+        check_type_code("f", &body("\u{e9}"), &mut report);
+        assert!(report.violations.is_empty(), "only ASCII letters change");
+        check_type_code("f", &body("Po"), &mut report);
+        let v = &report.violations[0];
+        assert_eq!((v.code, v.severity), ("KS-VAL-132", Severity::Warning));
+        assert!(v.message.contains("`PO`"));
     }
 
     #[test]

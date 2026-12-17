@@ -36,14 +36,16 @@ impl Findings {
 
 /// The grant Kelir checks for an action (System Design §6).
 pub fn grant(verb: Verb, kind: Kind) -> &'static str {
-    use Verb::{Create, GoLive, Revise};
+    use Verb::{Create, Deprecate, GoLive, Revise};
     match (kind, verb) {
         // A revision is a new row, so Kelir asks for `create`.
         (Kind::Form, Create | Revise) => "rad:form:create",
         (Kind::Form, GoLive) => "rad:form:publish",
+        (Kind::Form, Deprecate) => "rad:form:deprecate",
         (Kind::Form, _) => "rad:form:update",
         (Kind::Workflow, Create | Revise) => "workflow:definition:create",
         (Kind::Workflow, GoLive) => "workflow:definition:publish",
+        (Kind::Workflow, Deprecate) => "workflow:definition:deprecate",
         (Kind::Workflow, _) => "workflow:definition:update",
         (Kind::List, Create) => "rad:list:create",
         (Kind::List, _) => "rad:list:update",
@@ -66,6 +68,7 @@ pub async fn run(
     grants(plan, facts, opts, &mut found);
     let workflows: BTreeSet<&DefRef> = plan
         .actions()
+        .filter(|a| a.verb != Verb::Deprecate)
         .map(|a| &a.r)
         .filter(|r| r.kind == Kind::Workflow)
         .collect();

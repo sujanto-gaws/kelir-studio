@@ -1,5 +1,5 @@
-//! `kelir apply` and `kelir publish`: run one phase of a plan (System Design
-//! §9.1, §9.2).
+//! `kelir apply`, `kelir publish` and `kelir deprecate`: run one phase of a
+//! plan (System Design §9.1, §9.2).
 //!
 //! Apply writes drafts of forms and workflows and nothing else (ADR-0007);
 //! publish makes everything live, in dependency order. Both write one thing at
@@ -26,6 +26,8 @@ pub enum Phase {
     Apply,
     /// What users see.
     Publish,
+    /// A publish phase of deprecations alone.
+    Deprecate,
 }
 
 impl Phase {
@@ -33,13 +35,14 @@ impl Phase {
         match self {
             Phase::Apply => "apply",
             Phase::Publish => "publish",
+            Phase::Deprecate => "deprecate",
         }
     }
 
     pub fn actions(self, plan: &Plan) -> &[Action] {
         match self {
             Phase::Apply => &plan.apply,
-            Phase::Publish => &plan.publish,
+            Phase::Publish | Phase::Deprecate => &plan.publish,
         }
     }
 
@@ -50,6 +53,8 @@ impl Phase {
             (Phase::Apply, k) => {
                 k.is_versioned() && matches!(a.verb, Create | Revise | UpdateDraft)
             }
+            (Phase::Deprecate, _) => a.verb == Deprecate,
+            (Phase::Publish, _) if a.verb == Deprecate => true,
             (Phase::Publish, k) if k.is_versioned() => a.verb == GoLive,
             (Phase::Publish, Kind::DocumentType) => {
                 matches!(a.verb, Create | Update | Rebind | Numbering)
@@ -153,6 +158,8 @@ pub async fn run(
             draft(client, a, body).await
         } else if a.verb == Verb::GoLive {
             go_live(client, a, body).await
+        } else if a.verb == Verb::Deprecate {
+            deprecate(client, a, &written).await
         } else {
             in_place(client, a, body, &mut written).await
         };
@@ -241,10 +248,13 @@ fn body_of(app: &App, a: &Action, phase: Phase) -> Result<Value> {
                 phase.name(),
                 match phase {
                     Phase::Apply => ", which writes only drafts",
-                    Phase::Publish => "",
+                    _ => "",
                 }
             ),
         ));
+    }
+    if a.verb == Verb::Deprecate {
+        return Ok(Value::Null);
     }
     match app.read_definition(&a.r)? {
         Some(body) if plan::digest(&body) == a.desired_digest => Ok(body),
@@ -404,6 +414,60 @@ async fn in_place(
     Ok(stored)
 }
 
+/// One live revision, list, document type or menu goes out of use, if nothing
+/// in use names it.
+async fn deprecate(client: &Client, a: &Action, written: &Written) -> Result<Stored> {
+    let kind = a.r.kind;
+    let index = RemoteIndex::load(client).await?;
+    let pinned = match &a.pin {
+        Some(Pin::Versioned { id, .. } | Pin::InPlace { id, .. }) => id,
+        _ => return Err(stale(&a.r, "nothing", "nothing")),
+    };
+    if !matches!(kind, Kind::DocumentType | Kind::Menu) {
+        let uses = plan::retire::uses(client, &index).await?;
+        if let Some(by) = uses.iter().find(|u| u.in_service && u.ids.contains(pinned)) {
+            return Err(KsError::new(
+                "KS-EXEC-301",
+                format!("{} now names {}, so it stays", by.by, a.r),
+            )
+            .with_hint("plan again to see what it would do now"));
+        }
+    }
+    let route = kind.route();
+    let (path, request, put) = if kind.is_versioned() {
+        let row = index.rows(&a.r).iter().find(|row| row.id == *pinned);
+        if row.map(plan::retire::pin_of_row).as_ref() != a.pin.as_ref() {
+            let found = row.map_or("nothing".into(), Row::label);
+            return Err(stale(&a.r, "it live", &found));
+        }
+        if a.superseded && index.latest_live(&a.r).map(|row| &row.id) == Some(pinned) {
+            return Err(stale(&a.r, "a newer live revision", "none"));
+        }
+        let verb = match kind {
+            Kind::Form => "deprecate",
+            _ => "deprecation",
+        };
+        (format!("{route}/{pinned}/{verb}"), json!({}), false)
+    } else {
+        let row = index.latest(&a.r);
+        check_in_place(client, a, &index, row, written.get(&a.r)).await?;
+        let request = match kind {
+            Kind::Menu => json!({ "isEnabled": false }),
+            _ => json!({ "status": "DEPRECATED" }),
+        };
+        (format!("{route}/{pinned}"), request, true)
+    };
+    let row = client
+        .write(&path, &request, put)
+        .await
+        .map_err(|e| refusal(a, &Value::Null, e))?;
+    Ok(Stored {
+        digest: None,
+        as_planned: true,
+        ..Stored::from(a, &row, &index)
+    })
+}
+
 /// The row is the one the plan read, or the one this run wrote.
 async fn check_in_place(
     client: &Client,
@@ -521,6 +585,9 @@ fn refusal(a: &Action, body: &Value, e: KsError) -> KsError {
         }
         if a.verb == Verb::GoLive {
             return stale(&a.r, "a draft", "one that is live already").with_kelir(kelir);
+        }
+        if a.verb == Verb::Deprecate {
+            return stale(&a.r, "it live", "one that is not").with_kelir(kelir);
         }
         if kelir.get("code").and_then(Value::as_str) == Some("DOCUMENT_TYPE_WORKFLOWS_CHANGED") {
             return stale(&a.r, "its workflows", "other ones").with_kelir(kelir);

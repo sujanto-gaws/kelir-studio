@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// A file that differs from the last commit.
@@ -29,6 +29,12 @@ impl Change {
 /// The current branch; empty when none is checked out.
 pub fn branch(root: &Path) -> Option<String> {
     run(root, &["branch", "--show-current"], "").map(|s| s.trim().to_string())
+}
+
+/// The repository's own folder, `.git` unless it is a linked worktree.
+pub fn dir(root: &Path) -> Option<PathBuf> {
+    run(root, &["rev-parse", "--absolute-git-dir"], "")
+        .map(|s| PathBuf::from(s.trim_end_matches(['\n', '\r'])))
 }
 
 /// The app's changed files, by their path in the app.

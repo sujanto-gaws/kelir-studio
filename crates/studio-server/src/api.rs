@@ -7,51 +7,65 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router, body::Bytes};
 use serde_json::{Map, Value, json};
 use studio_core::model::{DefRef, Kind};
-use studio_core::workspace::{self, App, MANIFEST};
+use studio_core::workspace::MANIFEST;
 use studio_core::{KARF_VERSION, KsError, envs, git, kelir_rules, validate};
 
-use crate::{Studio, files};
+use crate::{Studio, feed, files};
 
 pub type Answer<T> = Result<T, Refusal>;
 
-/// An error and the HTTP status that goes with it.
-pub struct Refusal(pub StatusCode, pub KsError);
+/// An error, the HTTP status that goes with it, and for a conflict what is on
+/// disk now.
+pub struct Refusal(pub StatusCode, pub KsError, pub Option<Value>);
+
+pub fn refusal(status: StatusCode, e: KsError) -> Refusal {
+    Refusal(status, e, None)
+}
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        (self.0, Json(self.1.to_json())).into_response()
+        let mut body = self.1.to_json();
+        if let Some(current) = self.2 {
+            body["current"] = current;
+        }
+        (self.0, Json(body)).into_response()
     }
 }
 
 /// What the core refuses is a fault in the files, unless a route says else.
 impl From<KsError> for Refusal {
     fn from(e: KsError) -> Self {
-        Refusal(StatusCode::UNPROCESSABLE_ENTITY, e)
+        refusal(StatusCode::UNPROCESSABLE_ENTITY, e)
     }
 }
 
 pub fn routes() -> Router<Arc<Studio>> {
     Router::new()
         .route("/app", get(app))
-        .route("/definitions", get(definitions))
-        .route("/definitions/{kind}/{key}", get(definition))
+        .route("/manifest", put(save_manifest))
+        .route("/definitions", get(definitions).post(create))
+        .route(
+            "/definitions/{kind}/{key}",
+            get(definition).put(save).delete(delete),
+        )
+        .route("/events", get(feed::events))
         .route("/validate", post(validate_app))
         .route("/validate/body", post(validate_body))
 }
 
 pub async fn no_route() -> Refusal {
-    Refusal(
+    refusal(
         StatusCode::NOT_FOUND,
         KsError::new("KS-SRV-702", "there is nothing here"),
     )
 }
 
 pub async fn no_method() -> Refusal {
-    Refusal(
+    refusal(
         StatusCode::METHOD_NOT_ALLOWED,
         KsError::new("KS-SRV-702", "this does not take that method"),
     )
@@ -65,7 +79,7 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&studio))
         .await
         .map_err(|_| {
-            Refusal(
+            refusal(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 KsError::new("KS-SRV-799", "the server failed on this request"),
             )
@@ -73,14 +87,14 @@ async fn blocking<T: Send + 'static>(
 }
 
 fn bad(why: impl Into<String>) -> Refusal {
-    Refusal(StatusCode::BAD_REQUEST, KsError::new("KS-SRV-708", why))
+    refusal(StatusCode::BAD_REQUEST, KsError::new("KS-SRV-708", why))
 }
 
 /// The request's body as a JSON object; none at all is an empty one.
 fn object(body: Result<Bytes, BytesRejection>) -> Answer<Map<String, Value>> {
     let bytes = body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            Refusal(
+            refusal(
                 e.status(),
                 KsError::new("KS-SRV-707", "the request is over 2 MiB"),
             )
@@ -112,6 +126,7 @@ async fn app(State(studio): State<Arc<Studio>>) -> Answer<Json<Value>> {
     blocking(studio, |studio| {
         let mut out = json!({
             "manifest": null,
+            "manifestDigest": files::manifest_digest(studio),
             "root": studio.root.display().to_string(),
             "gitBranch": git::branch(&studio.root),
             "gitDirty": git::changes(&studio.root).map(|c| !c.is_empty()),
@@ -120,13 +135,7 @@ async fn app(State(studio): State<Arc<Studio>>) -> Answer<Json<Value>> {
             "kelirSchemaVersion": kelir_rules::schema_version(),
             "envs": [],
         });
-        // S6: a manifest that links out of the app is not read either.
-        let opened = if workspace::is_inside(&studio.root, &studio.root.join(MANIFEST)) {
-            App::open(&studio.root)
-        } else {
-            Err(KsError::new("KS-SRV-701", "plugin.json leads out of the app").with_file(MANIFEST))
-        };
-        match opened {
+        match files::open(studio) {
             Ok(app) => out["manifest"] = app.manifest(),
             Err(e) => out["error"] = e.to_json(),
         }
@@ -158,6 +167,110 @@ async fn definition(
     let r = DefRef::new(kind, key);
     blocking(studio, move |studio| {
         files::definition(studio, &r).map(Json)
+    })
+    .await?
+}
+
+fn text(request: &Map<String, Value>, name: &str) -> Answer<Option<String>> {
+    match request.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(bad(format!("`{name}` is a string"))),
+    }
+}
+
+fn base_digest(request: &Map<String, Value>) -> Answer<String> {
+    text(request, "baseDigest")?
+        .ok_or_else(|| bad("`baseDigest` is required: the digest of the file as it was read"))
+}
+
+fn body_of(request: &mut Map<String, Value>) -> Answer<Map<String, Value>> {
+    match request.remove("body") {
+        Some(Value::Object(body)) => Ok(body),
+        _ => Err(bad("`body` is required, a JSON object")),
+    }
+}
+
+/// What a save answers: the new digest, and what is wrong with the file.
+fn saved(studio: &Studio, digest: String, files: &BTreeSet<String>) -> Json<Value> {
+    let mut report = validate::validate(&studio.root);
+    report.retain_files(files);
+    Json(json!({ "digest": digest, "validation": report.to_json(false) }))
+}
+
+/// `PUT /definitions/{kind}/{key} {body, baseDigest, tab?}`.
+async fn save(
+    State(studio): State<Arc<Studio>>,
+    Path((kind, key)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Json<Value>> {
+    let Some(kind) = Kind::from_name(&kind) else {
+        return Err(no_route().await);
+    };
+    let r = DefRef::new(kind, key);
+    let mut request = object(body)?;
+    let body = Value::Object(body_of(&mut request)?);
+    let (base, tab) = (base_digest(&request)?, text(&request, "tab")?);
+    blocking(studio, move |studio| {
+        let digest = files::save(studio, &r, &body, &base, tab.as_deref())?;
+        Ok(saved(studio, digest, &[r.path(), MANIFEST.into()].into()))
+    })
+    .await?
+}
+
+/// `POST /definitions {kind, key, from?, tab?}`.
+async fn create(
+    State(studio): State<Arc<Studio>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<(StatusCode, Json<Value>)> {
+    let request = object(body)?;
+    let r = def_ref(&request)?;
+    let from = match request.get("from") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(from)) => Some(def_ref(from)?),
+        Some(_) => return Err(bad("`from` is {kind, key}")),
+    };
+    let tab = text(&request, "tab")?;
+    let made = blocking(studio, move |studio| {
+        files::create(studio, &r, from.as_ref(), tab.as_deref())
+    });
+    Ok((StatusCode::CREATED, Json(made.await??)))
+}
+
+/// `DELETE /definitions/{kind}/{key} {baseDigest, tab?}`.
+async fn delete(
+    State(studio): State<Arc<Studio>>,
+    Path((kind, key)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<StatusCode> {
+    let Some(kind) = Kind::from_name(&kind) else {
+        return Err(no_route().await);
+    };
+    let r = DefRef::new(kind, key);
+    let request = object(body)?;
+    // `null` stands for a file that is not there, so it must be said.
+    if !request.contains_key("baseDigest") {
+        base_digest(&request)?;
+    }
+    let (base, tab) = (text(&request, "baseDigest")?, text(&request, "tab")?);
+    blocking(studio, move |studio| {
+        files::delete(studio, &r, base.as_deref(), tab.as_deref())
+    })
+    .await??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /manifest {body, baseDigest, tab?}`.
+async fn save_manifest(
+    State(studio): State<Arc<Studio>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Json<Value>> {
+    let mut request = object(body)?;
+    let manifest = body_of(&mut request)?;
+    let (base, tab) = (base_digest(&request)?, text(&request, "tab")?);
+    blocking(studio, move |studio| {
+        let digest = files::save_manifest(studio, manifest, &base, tab.as_deref())?;
+        Ok(saved(studio, digest, &[MANIFEST.into()].into()))
     })
     .await?
 }
@@ -200,9 +313,7 @@ async fn validate_body(
 ) -> Answer<Json<Value>> {
     let mut request = object(body)?;
     let r = def_ref(&request)?;
-    let Some(Value::Object(body)) = request.remove("body") else {
-        return Err(bad("`body` is the definition, a JSON object"));
-    };
+    let body = body_of(&mut request)?;
     blocking(studio, move |studio| {
         Json(validate::validate_body(&studio.root, &r, body).to_json(false))
     })

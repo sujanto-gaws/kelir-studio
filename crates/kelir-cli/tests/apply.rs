@@ -423,13 +423,15 @@ fn a_plan_file_cannot_make_apply_do_anything_but_draft() {
 fn an_interrupted_run_finishes_its_write_and_reports() {
     let w = two_changes();
     let (tx, rx) = std::sync::mpsc::channel();
+    let (heard, wait) = std::sync::mpsc::channel::<()>();
+    // Kelir does not answer the first write until the signal was heard.
     w.stub.state.lock().unwrap().after_write = Some(Box::new(move |_, n| {
         if n == 1 {
             tx.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(700));
+            let _ = wait.recv();
         }
     }));
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_kelir"))
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kelir"))
         .current_dir(w.app.path())
         .args(APPLY)
         .env("KELIR_TOKEN", kelir_stub::TEST_TOKEN)
@@ -444,8 +446,16 @@ fn an_interrupted_run_finishes_its_write_and_reports() {
         .status()
         .unwrap();
     assert!(killed.success());
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("Stopping after the write under way.") {
+        line.clear();
+        let n = std::io::BufRead::read_line(&mut stderr, &mut line).unwrap();
+        assert!(n > 0, "it ended without hearing the signal");
+    }
+    drop(heard);
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(130), "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(130));
     assert!(
         text(&out.stdout).contains(
             "Interrupted on dev; nothing live has changed.\n  \

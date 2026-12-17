@@ -16,9 +16,10 @@ use studio_core::KsError;
 use subtle::ConstantTimeEq;
 
 use crate::Studio;
-use crate::api::Refusal;
+use crate::api::{self, Refusal};
 
 pub const API: &str = "/_studio/api/v1";
+const EVENTS: &str = "/_studio/api/v1/events";
 
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
@@ -42,7 +43,8 @@ pub async fn check(State(studio): State<Arc<Studio>>, request: Request, next: Ne
 }
 
 fn refuse(studio: &Studio, request: &Request) -> Option<Refusal> {
-    let refusal = |status, code: &str, why: &str| Some(Refusal(status, KsError::new(code, why)));
+    let refusal =
+        |status, code: &str, why: &str| Some(api::refusal(status, KsError::new(code, why)));
     let hosts = hosts(studio.port);
     let ours = |host: &str| hosts.iter().any(|h| h.eq_ignore_ascii_case(host));
     let headers = request.headers();
@@ -72,7 +74,13 @@ fn refuse(studio: &Studio, request: &Request) -> Option<Refusal> {
         return None;
     }
     // S4.
-    let given = only(headers, header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer "));
+    let given = if path == EVENTS {
+        // `EventSource` cannot send a header.
+        let query = request.uri().query().unwrap_or_default();
+        query.strip_prefix("token=")
+    } else {
+        only(headers, header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer "))
+    };
     if !given.is_some_and(|t| t.as_bytes().ct_eq(studio.token.as_bytes()).into()) {
         return refusal(
             StatusCode::UNAUTHORIZED,

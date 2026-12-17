@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -13,6 +14,7 @@ use studio_core::auth::{AuthSource, Sessions};
 use studio_core::backup::{self, BackupOptions, FolderOutcome};
 use studio_core::envs::{self, Environment};
 use studio_core::index::RemoteIndex;
+use studio_core::kelir_rules;
 use studio_core::model::DefRef;
 use studio_core::pull::{self, Outcome, PullOptions, Scope};
 use studio_core::read::{self, DiffState};
@@ -22,12 +24,14 @@ use studio_core::validate::{self as validation, Severity};
 use studio_core::workspace::{self, App, InitOptions, WriteOutcome};
 use studio_core::{KsError, Result};
 
-/// What `--version` reports (CLI Specification, global options). `kelir-schema`
-/// joins it with K1.
-const LONG_VERSION: &str = concat!(
-    env!("CARGO_PKG_VERSION"),
-    "\nKARF 1.0.0-draft\nKelir >=1.0.0 <2.0.0"
-);
+/// What `--version` reports (CLI Specification, global options).
+static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{}\nKARF 1.0.0-draft\nKelir >=1.0.0 <2.0.0\nkelir-schema {}",
+        env!("CARGO_PKG_VERSION"),
+        kelir_rules::schema_version()
+    )
+});
 
 /// The read grants Phase 1's commands need (System Design §6).
 const READ_GRANTS: [&str; 5] = [
@@ -40,7 +44,7 @@ const READ_GRANTS: [&str; 5] = [
 
 /// Build Kelir applications as code.
 #[derive(Parser)]
-#[command(name = "kelir", version, long_version = LONG_VERSION)]
+#[command(name = "kelir", version, long_version = LONG_VERSION.as_str())]
 struct Cli {
     /// App root; by default the nearest directory at or above here holding plugin.json
     #[arg(long, global = true, env = "KELIR_ROOT")]
@@ -737,7 +741,14 @@ fn validate_command(cli: &Cli, strict: bool, paths: &[PathBuf]) -> Result<u8> {
                     Severity::Error => "error",
                     Severity::Warning => "warning",
                 };
-                println!("{severity}[{}]: {}{at}: {}", v.code, v.file, v.message);
+                let kelir = match &v.kelir_code {
+                    Some(code) => format!(" ({code})"),
+                    None => String::new(),
+                };
+                println!(
+                    "{severity}[{}]: {}{at}: {}{kelir}",
+                    v.code, v.file, v.message
+                );
             }
             let plural =
                 |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
@@ -748,9 +759,7 @@ fn validate_command(cli: &Cli, strict: bool, paths: &[PathBuf]) -> Result<u8> {
                 plural(errors, "error"),
                 plural(warnings, "warning"),
             );
-            println!(
-                "not checked until Kelir's kelir-schema (K1): JFSS, JWSS and DTDS rules, and PMS 1.1.0"
-            );
+            println!("not checked offline: {}", validation::DEFERRED.join(", "));
         }
     }
     Ok(if ok { 0 } else { 2 })

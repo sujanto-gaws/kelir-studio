@@ -10,6 +10,9 @@ base64 = "0.23.1"
 dirs = "7.0.0"
 futures = "0.3.34"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+# Kelir's own validators (ADR-0004). K1's merge commit, until a Kelir tag
+# contains it; no studio release is cut from a `rev` pin (plan S-14).
+kelir-schema = { git = "https://github.com/sujanto-gaws/kelir", rev = "a2d8592566357289c3cd664ee07cb8c381507858" }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }

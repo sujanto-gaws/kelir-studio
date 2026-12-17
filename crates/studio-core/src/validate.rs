@@ -1,12 +1,12 @@
-//! `kelir validate`: System Design §12, the steps the studio owns.
+//! `kelir validate`: System Design §12.
 //!
 //! Step 1 (each file: JSON, KARF §5's property allow-list, canonical form),
 //! step 3 (the workspace: manifest and files agree, references resolve, menu
 //! cycles, binding rules, soft references) and step 4 (the report) run here,
-//! offline (FR-VAL-001). Step 2, Kelir's own JFSS, JWSS, DTDS and PMS rules,
-//! comes from the shared `kelir-schema` crate, which Kelir has not built yet
-//! (K1); until it lands those checks are reported as deferred, never
-//! re-implemented here (ADR-0004).
+//! offline (FR-VAL-001). Step 2, Kelir's own JFSS and JWSS rules, is
+//! [`crate::kelir_rules`], which calls the shared `kelir-schema` crate. What
+//! that crate cannot decide yet is reported as deferred, never re-implemented
+//! here (ADR-0004).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -17,18 +17,18 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::canonical;
+use crate::kelir_rules;
 use crate::model::{DefRef, Kind, is_portable_key};
 use crate::range::Range;
 use crate::workspace::MANIFEST;
 
-/// What validation cannot check yet: Kelir's rules until K1, and the tenant
-/// checks `plan` makes.
-pub const DEFERRED: [&str; 6] = [
-    "jfss",
-    "jwss",
+/// What validation cannot check: document types, for which `kelir-schema` has
+/// no validator, the manifest until PMS 1.1.0 (K7), and what needs the tenant.
+pub const DEFERRED: [&str; 5] = [
     "dtds",
     "pms-1.1.0",
     "role liveness",
+    "department liveness",
     "lookup data",
 ];
 
@@ -49,7 +49,7 @@ pub struct Violation {
     pub severity: Severity,
     pub file: String,
     pub pointer: String,
-    /// Kelir's own rule code, for violations from `kelir-schema` (none until K1).
+    /// Kelir's own rule code, for violations from `kelir-schema`.
     #[serde(rename = "kelirCode", skip_serializing_if = "Option::is_none")]
     pub kelir_code: Option<String>,
     pub message: String,
@@ -198,7 +198,7 @@ fn read_json(
     }
 }
 
-/// KARF §3.1, without PMS 1.1.0 itself, which is K7's and K1's.
+/// KARF §3.1, without PMS 1.1.0 itself, which is K7's.
 fn check_manifest(
     m: &Map<String, Value>,
     report: &mut Report,
@@ -546,6 +546,16 @@ fn check_manifest_matches_files(owned: &BTreeSet<DefRef>, loaded: &[Loaded], rep
 
 fn check_definition(l: &Loaded, known: &BTreeSet<DefRef>, report: &mut Report) {
     check_shape(l, report);
+    for refusal in kelir_rules::check(l.r.kind, &l.body) {
+        report.violations.push(Violation {
+            code: "KS-VAL-100",
+            severity: Severity::Error,
+            file: l.path.clone(),
+            pointer: refusal.pointer,
+            kelir_code: Some(refusal.code),
+            message: refusal.message,
+        });
+    }
     let file = l.path.as_str();
     let body = &l.body;
     let resolve = |report: &mut Report, kind: Kind, key: &str, at: &str| {
@@ -1112,7 +1122,7 @@ fn pointer(tokens: &[&str]) -> String {
 }
 
 /// RFC 6901.
-fn escape(token: &str) -> String {
+pub(crate) fn escape(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
@@ -1145,7 +1155,11 @@ mod tests {
                 Kind::Workflow,
                 "pr_flow",
                 json!({ "workflowKey": "pr_flow", "name": "PR flow",
-                "definition": { "workflowKey": "pr_flow", "states": [] } }),
+                "definition": { "workflowKey": "pr_flow", "name": "PR flow", "version": "1.0.0", "initialState": "DRAFT",
+                "states": [
+                    { "code": "DRAFT", "name": "Draft", "mapsToDocumentStatus": "DRAFT" },
+                    { "code": "DONE", "name": "Done", "mapsToDocumentStatus": "COMPLETED", "isFinal": true } ],
+                "transitions": [ { "from": "DRAFT", "to": "DONE", "action": "SUBMIT", "allowedBy": "OWNER" } ] } }),
             );
             f.def(Kind::List, "my_prs", json!({ "listKey": "my_prs", "title": "Mine", "pageSize": 20,
                 "status": "ACTIVE", "columns": [ { "columnKey": "documentNumber", "label": "No.", "isSortable": true } ],
@@ -1504,11 +1518,12 @@ mod tests {
     fn r20_user_assignments_and_r25_filters_warn() {
         let f = Fixture::new();
         f.edit(Kind::Workflow, "pr_flow", |v| {
-            v["definition"]["states"] = json!([
-                { "code": "REVIEW", "task": { "assignment": { "assigneeType": "USER", "userId": "u-1" } } },
-                { "code": "SIGN", "task": { "assignment": "USER:u-2" } },
-                { "code": "DONE", "label": "USER: not an id" }
-            ]);
+            v["definition"]["states"][0]["name"] = json!("USER: not an id");
+            v["definition"]["states"][0]["task"] = json!({
+                "taskDefinitionKey": "review", "taskName": "Review",
+                "assignment": { "assigneeType": "USER", "userId": "u-1" }
+            });
+            v["definition"]["transitions"][0]["allowedBy"] = json!("USER:u-2");
         });
         f.edit(Kind::List, "my_prs", |v| {
             v["filters"][0]["filterKey"] = json!("department")
@@ -1520,7 +1535,7 @@ mod tests {
             "{codes:?}"
         );
         assert!(
-            codes.contains(&c("KS-VAL-120", wf, "/definition/states/1/task/assignment")),
+            codes.contains(&c("KS-VAL-120", wf, "/definition/transitions/0/allowedBy")),
             "{codes:?}"
         );
         assert_eq!(
@@ -1567,5 +1582,114 @@ mod tests {
         let report = validate(dir.path());
         assert_eq!(report.violations.len(), 1);
         assert_eq!(report.violations[0].code, "KS-WSP-010");
+    }
+
+    /// The violations that came from `kelir-schema`: file, pointer, Kelir's code.
+    fn kelir_codes(f: &Fixture) -> Vec<(String, String, String)> {
+        validate(f.root())
+            .violations
+            .into_iter()
+            .filter(|v| v.code == "KS-VAL-100")
+            .map(|v| {
+                assert_eq!(v.severity, Severity::Error);
+                (v.file, v.pointer, v.kelir_code.expect("Kelir's code"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn kelirs_jfss_rules_refuse_a_form() {
+        let f = Fixture::new();
+        let field = |calculate: Value| {
+            json!({ "id": "total", "role": "data", "type": "number", "key": "total",
+                    "label": "Total", "validation": { "type": "number" }, "calculate": calculate })
+        };
+        let refused = |f: &Fixture| kelir_codes(f);
+        let at = |pointer: &str, code: &str| {
+            vec![(
+                "forms/pr_form.json".to_string(),
+                pointer.to_string(),
+                code.to_string(),
+            )]
+        };
+
+        f.edit(Kind::Form, "pr_form", |v| {
+            v["definition"]["components"] = json!([field(json!({ "+": [1, 2] }))])
+        });
+        assert_eq!(refused(&f), vec![]);
+
+        // Refused at save.
+        f.edit(Kind::Form, "pr_form", |v| {
+            v["definition"]["components"] = json!([field(json!({ "launch": [1] }))])
+        });
+        assert_eq!(
+            refused(&f),
+            at(
+                "/definition/components/0/calculate",
+                "OPERATOR_NOT_REGISTERED"
+            )
+        );
+
+        // Accepted at save, refused at publish.
+        f.edit(Kind::Form, "pr_form", |v| {
+            v["definition"]["components"] =
+                json!([field(json!({ "var": { "if": [true, "a", "b"] } }))])
+        });
+        assert_eq!(
+            refused(&f),
+            at(
+                "/definition/components/0/calculate",
+                "EXPRESSION_PATH_COMPUTED"
+            )
+        );
+    }
+
+    #[test]
+    fn kelirs_jwss_rules_refuse_a_workflow() {
+        let f = Fixture::new();
+        let wf = "workflows/pr_flow.json".to_string();
+
+        // Refused at save. The publish checks wait until it is fixed, as Kelir's do.
+        f.edit(Kind::Workflow, "pr_flow", |v| {
+            let t = &mut v["definition"]["transitions"][0];
+            t["to"] = json!("NOWHERE");
+            t["condition"] = json!({ "var": "document.colour" });
+        });
+        let codes = kelir_codes(&f);
+        assert!(
+            codes
+                .iter()
+                .any(|(file, at, _)| *file == wf && at == "/definition/transitions/0/to"),
+            "{codes:?}"
+        );
+        assert!(
+            codes
+                .iter()
+                .all(|(_, _, c)| c != "CONDITION_PATH_NOT_BUILT"),
+            "{codes:?}"
+        );
+
+        // Accepted at save, refused at publish.
+        f.edit(Kind::Workflow, "pr_flow", |v| {
+            let t = &mut v["definition"]["transitions"][0];
+            t["to"] = json!("DONE");
+            t["allowedBy"] = json!({ "assigneeType": "ROLE", "roleCode": "BUYER",
+                                     "departmentScope": "IT" });
+        });
+        assert_eq!(
+            kelir_codes(&f),
+            vec![
+                (
+                    wf.clone(),
+                    "/definition/transitions/0/allowedBy/departmentScope".to_string(),
+                    "ROLE_TAKES_NO_SCOPE".to_string()
+                ),
+                (
+                    wf,
+                    "/definition/transitions/0/condition".to_string(),
+                    "CONDITION_PATH_NOT_BUILT".to_string()
+                ),
+            ]
+        );
     }
 }

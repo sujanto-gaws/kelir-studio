@@ -1,87 +1,13 @@
 //! Phase 1's read path end to end: the `kelir` binary against the stub Kelir.
 
+mod common;
+
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 
-use kelir_stub::{State, Stub, TEST_TOKEN};
+use common::{World, kelir, text};
+use kelir_stub::State;
 use serde_json::{Value, json};
-
-struct World {
-    stub: Stub,
-    app: tempfile::TempDir,
-}
-
-impl World {
-    fn new(state: State) -> World {
-        let stub = Stub::start(state);
-        let app = tempfile::tempdir().unwrap();
-        let out = kelir(
-            app.path(),
-            &[
-                "init",
-                "--id",
-                "purchase-requisition",
-                "--publisher",
-                "GAWS IT",
-            ],
-            true,
-        );
-        assert!(out.status.success(), "init: {}", text(&out.stderr));
-        fs::write(
-            app.path().join("kelir.envs.json"),
-            studio_core::canonical::to_bytes(
-                None,
-                &json!({ "environments": { "dev": { "baseUrl": stub.url, "tenant": "ACME" } }, "version": 1 }),
-            ),
-        )
-        .unwrap();
-        World { stub, app }
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        kelir(self.app.path(), args, true)
-    }
-
-    fn file(&self, path: &str) -> String {
-        fs::read_to_string(self.app.path().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
-    }
-
-    fn json_file(&self, path: &str) -> Value {
-        serde_json::from_str(&self.file(path)).unwrap()
-    }
-
-    fn adopt(&self) -> Output {
-        let out = self.run(&["pull", "--env", "dev", "--from-document-type", "PR"]);
-        assert!(out.status.success(), "adopt: {}", text(&out.stderr));
-        out
-    }
-}
-
-fn kelir(dir: &Path, args: &[&str], with_token: bool) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kelir"));
-    cmd.current_dir(dir).args(args);
-    for var in [
-        "KELIR_ENV",
-        "KELIR_ROOT",
-        "KELIR_FORMAT",
-        "KELIR_TOKEN",
-        "KELIR_TOKEN_DEV",
-        "KELIR_USERNAME",
-        "KELIR_PASSWORD",
-        "CI",
-    ] {
-        cmd.env_remove(var);
-    }
-    if with_token {
-        cmd.env("KELIR_TOKEN", TEST_TOKEN);
-    }
-    cmd.output().expect("the kelir binary runs")
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
 
 #[test]
 fn adopting_a_document_type_writes_its_app_by_key() {

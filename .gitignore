@@ -21,3 +21,6 @@ dist/
 # Browser tests
 test-results/
 playwright-report/
+
+# Built by scripts/wasm.sh
+packages/studio-ui/src/wasm/

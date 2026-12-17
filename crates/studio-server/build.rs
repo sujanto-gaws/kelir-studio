@@ -6,7 +6,7 @@ fn main() {
     if wanted && !std::path::Path::new("../../packages/studio-ui/dist/index.html").is_file() {
         println!(
             "cargo::error=the `ui` feature needs the built pages: \
-             run `npm ci && npm run build` in packages/studio-ui"
+             run scripts/wasm.sh, then `npm ci && npm run build` in packages/studio-ui"
         );
     }
 }

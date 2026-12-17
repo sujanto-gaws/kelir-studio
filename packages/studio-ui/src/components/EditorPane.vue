@@ -1,19 +1,30 @@
 <script setup lang="ts">
+import { nextTick, useTemplateRef, watch } from 'vue'
+
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { type Buffer, isDirty, useBuffers } from '@/stores/buffers'
+import { useProblems } from '@/stores/problems'
 import ConflictBanner from './ConflictBanner.vue'
 import JsonEditor from './JsonEditor.vue'
 
-defineProps<{ buffer: Buffer }>()
+const props = defineProps<{ buffer: Buffer }>()
 
 const buffers = useBuffers()
+const problems = useProblems()
+const editor = useTemplateRef('editor')
 
-function discard(b: Buffer): void {
-  b.text = b.saved
-  b.error = null
-  b.recovered = false
-}
+// Also right after the tab was opened for it.
+watch(
+  () => problems.target,
+  async (target) => {
+    if (target?.id !== props.buffer.id) return
+    await nextTick()
+    editor.value?.reveal(target.pointer)
+    problems.target = null
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -28,7 +39,7 @@ function discard(b: Buffer): void {
         size="sm"
         variant="ghost"
         :disabled="buffer.saving"
-        @click="discard(buffer)"
+        @click="buffers.discard(buffer)"
       >
         Discard changes
       </Button>
@@ -46,7 +57,13 @@ function discard(b: Buffer): void {
       <strong>Not saved.</strong> {{ buffer.error.message }}
       <span v-if="buffer.error.hint"> ({{ buffer.error.hint }})</span>
     </Alert>
-    <!-- eslint-disable-next-line vue/no-mutating-props -- the buffer is the store's -->
-    <JsonEditor v-model="buffer.text" class="flex-1" :label="`${buffer.path} as JSON`" />
+    <JsonEditor
+      ref="editor"
+      :model-value="buffer.text"
+      class="flex-1"
+      :label="`${buffer.path} as JSON`"
+      :problems="problems.inFile(buffer.path)"
+      @update:model-value="buffers.edit(buffer, $event)"
+    />
   </div>
 </template>

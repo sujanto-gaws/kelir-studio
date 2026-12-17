@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 import { api, ApiError, TAB } from '@/api'
+import { load } from '@/lib/checker'
 import type { Kind } from '@/types'
 import { useBuffers } from './buffers'
 import { useWorkspace } from './workspace'
@@ -49,6 +50,8 @@ export const useConnection = defineStore('connection', () => {
       state.value = 'on'
       await workspace.refresh()
       buffers.restore()
+      // The page is in use; now what it needs for editing.
+      load()
       await buffers.reconcileAll()
     })
     source.onerror = () => {

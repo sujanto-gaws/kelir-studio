@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { isDirty, useBuffers } from '@/stores/buffers'
+import { useProblems } from '@/stores/problems'
 import { useWorkspace } from '@/stores/workspace'
 import { idOf, KIND_LABELS, KINDS, type Kind, type Ref, type Row } from '@/types'
 
@@ -12,6 +13,7 @@ const emit = defineEmits<{ open: [r: Ref]; add: [kind: Kind, from?: Row]; remove
 
 const workspace = useWorkspace()
 const buffers = useBuffers()
+const problems = useProblems()
 
 const groups = computed(() =>
   KINDS.map((kind) => ({ kind, rows: workspace.rows.filter((r) => r.kind === kind) })),
@@ -29,7 +31,7 @@ const unsaved = (row: Row) => {
   const b = buffers.find(row)
   return b !== undefined && isDirty(b)
 }
-const faults = (row: Row) => workspace.errorsIn.get(row.path) ?? (row.error ? 1 : 0)
+const faults = (row: Row) => problems.errorsIn.get(row.path) ?? (row.error ? 1 : 0)
 </script>
 
 <template>

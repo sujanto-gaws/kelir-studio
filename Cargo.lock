@@ -2643,10 +2643,19 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "similar",
+ "studio-rules",
  "tempfile",
  "tokio",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "studio-rules"
+version = "0.0.0"
+dependencies = [
+ "kelir-schema",
+ "serde_json",
 ]
 
 [[package]]
@@ -2663,6 +2672,15 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "studio-wasm"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "studio-rules",
+ "wasm-bindgen",
 ]
 
 [[package]]

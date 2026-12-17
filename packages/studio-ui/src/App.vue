@@ -13,12 +13,14 @@ import { Button } from '@/components/ui/button'
 import ValidationPanel from '@/components/ValidationPanel.vue'
 import { type Buffer, isDirty, useBuffers } from '@/stores/buffers'
 import { useConnection } from '@/stores/connection'
+import { useProblems } from '@/stores/problems'
 import { useWorkspace } from '@/stores/workspace'
-import type { Kind, Ref, Row } from '@/types'
+import { idOf, type Kind, type Ref, type Row } from '@/types'
 
 const connection = useConnection()
 const workspace = useWorkspace()
 const buffers = useBuffers()
+const problems = useProblems()
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 const name = computed(() => workspace.app?.manifest?.name ?? workspace.app?.manifest?.id)
@@ -32,10 +34,11 @@ const closing = ref<Buffer | null>(null)
 const isClosing = ref(false)
 const isSearching = ref(false)
 
-async function open(r: Ref): Promise<void> {
+async function open(r: Ref, pointer?: string): Promise<void> {
   problem.value = ''
   try {
     await buffers.show(r)
+    if (pointer !== undefined) problems.target = { id: idOf(r), pointer }
   } catch (e) {
     if (!(e instanceof ApiError)) throw e
     problem.value = `${r.key} was not opened: ${e.message}`
@@ -164,8 +167,8 @@ onBeforeUnmount(() => {
         Saved {{ new Date(buffers.active.savedAt).toLocaleTimeString() }}
       </span>
       <span v-if="workspace.report">
-        On disk: {{ count(workspace.report.counts.error, 'error') }},
-        {{ count(workspace.report.counts.warning, 'warning') }}
+        {{ count(problems.count('error'), 'error') }},
+        {{ count(problems.count('warning'), 'warning') }}
       </span>
       <span class="ml-auto truncate">{{ workspace.app?.root }}</span>
     </footer>

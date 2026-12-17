@@ -945,17 +945,13 @@ fn the_pages_need_no_token_and_lead_nowhere_else() {
     let host = w.host();
     let page = w.raw("GET /", &[&host], "");
     assert_eq!(page.status, 200);
-    assert!(
-        page.header("content-type")
-            .unwrap()
-            .starts_with("text/html")
-    );
-    assert_eq!(page.header("cache-control"), Some("no-store"));
+    assert!(page.head.contains("content-type: text/html"));
+    assert!(page.head.contains("cache-control: no-store"));
     let script = page.body.split('"').find(|s| s.ends_with(".js")).unwrap();
     let a = w.raw(&format!("GET {script}"), &[&host], "");
     assert_eq!(a.status, 200);
-    assert!(a.header("cache-control").unwrap().contains("immutable"));
-    assert!(a.header("content-security-policy").is_some());
+    assert!(a.head.contains("immutable"), "{}", a.head);
+    assert!(a.head.contains("content-security-policy"));
     for path in [
         "/assets/none.js",
         "/assets/../index.html",

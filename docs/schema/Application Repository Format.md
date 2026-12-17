@@ -185,7 +185,7 @@ Each table lists every property a file may hold. "Kelir field" is the create-req
 |---|---|---|---|
 | `workflowKey` | string ≤ 64 | `workflowKey` | REQUIRED; immutable; JWSS pattern `^[a-z][a-z0-9_]*$` |
 | `name` | string | `name` | REQUIRED |
-| `description` | string | `description` | OPTIONAL. Kelir cannot clear it with `null` (its update treats `null` as absent) and a new revision inherits it; removing it from the file is therefore sent as `""`, which Kelir stores |
+| `description` | string | `description` | OPTIONAL. Kelir cannot clear it with `null` (its update treats `null` as absent) and a new revision inherits it. Removing it from the file is therefore blocked by `plan` (`KS-PLAN-225`); write `""` to empty it. *(2026-12-17: this said the removal is sent as `""`. The tenant would then hold `""` where the file holds nothing, and no later plan would be empty.)* |
 | `definition` | object | `definition` | REQUIRED. A JWSS 1.0.0 document; ≤ 1 MiB canonical |
 
 - **R-18** `definition.workflowKey` MUST equal `workflowKey` (`KS-VAL-102`).

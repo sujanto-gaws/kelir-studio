@@ -13,7 +13,7 @@ use crate::model::Kind;
 
 /// The Kelir commit `kelir-schema` is pinned to in `Cargo.toml`, until a Kelir
 /// tag contains it (ADR-0004 §5). A test holds the two equal.
-pub const SCHEMA_REV: &str = "a2d8592566357289c3cd664ee07cb8c381507858";
+pub const SCHEMA_REV: &str = "81230a8fa10bf823ba1a34939f336def53f804b7";
 
 /// `<Kelir version>+<short commit>`. The version alone would name `v1.0.0`,
 /// which does not contain the crate.

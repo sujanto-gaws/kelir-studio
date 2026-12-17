@@ -1489,6 +1489,7 @@ dependencies = [
  "rpassword",
  "serde_json",
  "studio-core",
+ "studio-server",
  "tempfile",
  "tokio",
 ]
@@ -2601,6 +2602,20 @@ dependencies = [
  "tokio",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "studio-server"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64",
+ "getrandom 0.4.4",
+ "serde_json",
+ "studio-core",
+ "subtle",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

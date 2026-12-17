@@ -77,6 +77,26 @@ pub fn load(app_root: &Path, name: &str) -> Result<Environment> {
     parse(&value, name)
 }
 
+/// Every environment the app can name; none without an environments file.
+pub fn list(app_root: &Path) -> Result<Vec<Environment>> {
+    let Some(path) = find(app_root) else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<String> = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|file| Some(file["environments"].as_object()?.keys().cloned().collect()))
+        .unwrap_or_default();
+    if names.is_empty() {
+        // Nothing to list, unless the file itself is at fault.
+        return match load(app_root, "") {
+            Err(e) if e.code != "KS-ENV-004" => Err(e),
+            _ => Ok(Vec::new()),
+        };
+    }
+    names.iter().map(|name| load(app_root, name)).collect()
+}
+
 /// Checks the whole file, then selects `name` from it.
 pub fn parse(file: &Value, name: &str) -> Result<Environment> {
     let bad = |pointer: &str, why: String| {

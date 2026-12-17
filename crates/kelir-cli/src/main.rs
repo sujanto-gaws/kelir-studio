@@ -32,8 +32,9 @@ use crate::plan::PlanFlags;
 /// What `--version` reports (CLI Specification, global options).
 static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "{}\nKARF 1.0.0-draft\nKelir >=1.0.0 <2.0.0\nkelir-schema {}",
+        "{}\nKARF {}\nKelir >=1.0.0 <2.0.0\nkelir-schema {}",
         env!("CARGO_PKG_VERSION"),
+        studio_core::KARF_VERSION,
         kelir_rules::schema_version()
     )
 });
@@ -207,6 +208,14 @@ enum Command {
         /// Write without asking
         #[arg(long)]
         auto_approve: bool,
+    },
+    /// Serve this app's files to the studio in a browser, on this machine only
+    ///
+    /// Example: kelir studio --port 4600
+    Studio {
+        /// Listen on this port, not a free one
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// Make staged drafts, lists, document types and menus live
     Publish {
@@ -417,6 +426,7 @@ async fn run(cli: Cli) -> Result<u8> {
             };
             apply::command(&cli, &args).await
         }
+        Command::Studio { port } => studio(&cli, *port).await,
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
         Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),
     }
@@ -846,6 +856,27 @@ fn relative_paths(root: &Path, paths: &[PathBuf]) -> Result<Option<BTreeSet<Stri
     Ok(Some(out))
 }
 
+/// `kelir studio` (FR-UI-001): serves until Ctrl-C.
+async fn studio(cli: &Cli, port: Option<u16>) -> Result<u8> {
+    let server = studio_server::bind(&app_root(cli)?, port).await?;
+    let (url, root) = (server.url(), server.root().display().to_string());
+    say(
+        cli,
+        &format!(
+            "Kelir Studio\n  {url}\n  workspace  {root}\n\
+             This build has no pages yet: only the local API is served.\n\
+             Keep the link to yourself: it opens this app's files. Press Ctrl-C to stop."
+        ),
+        || json!({ "schema": "kelir-studio/studio@1", "url": url, "root": root }),
+    );
+    server
+        .run(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(0)
+}
+
 /// `kelir validate` (FR-VAL-001..006): offline, no credentials.
 fn validate_command(cli: &Cli, strict: bool, paths: &[PathBuf]) -> Result<u8> {
     let root = app_root(cli)?;
@@ -864,12 +895,7 @@ fn print_violations(cli: &Cli, report: &validation::Report, strict: bool) {
     );
     let ok = report.ok(strict);
     match cli.format {
-        Format::Json => println!(
-            "{}",
-            json!({ "schema": "kelir-studio/validate@1", "ok": ok, "violations": report.violations,
-                    "counts": { "error": errors, "warning": warnings },
-                    "deferred": validation::DEFERRED })
-        ),
+        Format::Json => println!("{}", report.to_json(strict)),
         Format::Text if cli.quiet && ok => {}
         Format::Text => {
             for v in &report.violations {

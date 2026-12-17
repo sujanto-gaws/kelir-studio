@@ -14,13 +14,13 @@ use std::path::Path;
 
 use semver::Version;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::canonical;
 use crate::kelir_rules;
 use crate::model::{DefRef, Kind, is_portable_key};
 use crate::range::Range;
-use crate::workspace::MANIFEST;
+use crate::workspace::{MANIFEST, is_inside};
 
 /// What validation cannot check: document types, for which `kelir-schema` has
 /// no validator, the manifest until PMS 1.1.0 (K7), and what needs the tenant.
@@ -80,6 +80,15 @@ impl Report {
         self.violations.retain(|v| files.contains(&v.file));
     }
 
+    /// `kelir-studio/validate@1` (CLI Specification §4.3).
+    pub fn to_json(&self, strict: bool) -> Value {
+        json!({ "schema": "kelir-studio/validate@1", "ok": self.ok(strict),
+                "violations": self.violations,
+                "counts": { "error": self.count(Severity::Error),
+                            "warning": self.count(Severity::Warning) },
+                "deferred": DEFERRED })
+    }
+
     fn error(&mut self, code: &'static str, file: &str, pointer: &str, message: String) {
         self.push(code, Severity::Error, file, pointer, message);
     }
@@ -116,13 +125,31 @@ struct Loaded {
 
 /// Validates the app at `root`. It never fails: everything wrong is a violation.
 pub fn validate(root: &Path) -> Report {
+    validate_with(root, None)
+}
+
+/// What would be wrong with `r`'s file if it held `body`, and what is wrong
+/// with the manifest, without which nothing else can be judged.
+pub fn validate_body(root: &Path, r: &DefRef, body: Map<String, Value>) -> Report {
+    let mut report = validate_with(root, Some((r, body)));
+    report.retain_files(&[r.path(), MANIFEST.to_string()].into());
+    report
+}
+
+fn validate_with(root: &Path, unsaved: Option<(&DefRef, Map<String, Value>)>) -> Report {
     let mut report = Report::default();
     let Some(manifest) = read_json(root, MANIFEST, None, &mut report) else {
         sort(&mut report);
         return report;
     };
     let (owned, externals) = check_manifest(&manifest, &mut report);
-    let loaded = load_files(root, &mut report);
+    let mut loaded = load_files(root, &mut report);
+    if let Some((r, body)) = unsaved {
+        let path = r.path();
+        loaded.retain(|l| l.path != path);
+        report.violations.retain(|v| v.file != path);
+        loaded.extend(check_key(r.kind, path, body, &mut report));
+    }
     report.files = loaded.len();
     check_manifest_matches_files(&owned, &loaded, &mut report);
 
@@ -167,6 +194,10 @@ fn read_json(
     kind: Option<Kind>,
     report: &mut Report,
 ) -> Option<Map<String, Value>> {
+    if !is_inside(root, &root.join(rel)) {
+        report.error("KS-WSP-010", rel, "", "leads out of the app".into());
+        return None;
+    }
     let bytes = match fs::read(root.join(rel)) {
         Ok(bytes) => bytes,
         Err(e) => {
@@ -475,45 +506,54 @@ fn load_files(root: &Path, report: &mut Report) -> Vec<Loaded> {
                 );
                 continue;
             }
-            let Some(body) = read_json(root, &rel, Some(kind), report) else {
-                continue;
-            };
-            let field = kind.key_field();
-            let Some(key) = body.get(field).and_then(Value::as_str).map(str::to_string) else {
-                report.error(
-                    "KS-WSP-013",
-                    &rel,
-                    &pointer(&[field]),
-                    format!("`{field}` is required"),
-                );
-                continue;
-            };
-            if !is_portable_key(&key) {
-                report.error(
-                    "KS-WSP-004",
-                    &rel,
-                    &pointer(&[field]),
-                    format!("`{key}` cannot be a portable file name (KARF R-3)"),
-                );
-            } else if name != format!("{}.json", key.to_lowercase()) {
-                report.error(
-                    "KS-WSP-004",
-                    &rel,
-                    &pointer(&[field]),
-                    format!(
-                        "a file holding `{key}` must be named {}.json (KARF R-3)",
-                        key.to_lowercase()
-                    ),
-                );
+            if let Some(body) = read_json(root, &rel, Some(kind), report) {
+                out.extend(check_key(kind, rel, body, report));
             }
-            out.push(Loaded {
-                r: DefRef::new(kind, key),
-                path: rel,
-                body,
-            });
         }
     }
     out
+}
+
+/// R-3: the file is named after the key it holds.
+fn check_key(
+    kind: Kind,
+    path: String,
+    body: Map<String, Value>,
+    report: &mut Report,
+) -> Option<Loaded> {
+    let field = kind.key_field();
+    let Some(key) = body.get(field).and_then(Value::as_str).map(str::to_string) else {
+        report.error(
+            "KS-WSP-013",
+            &path,
+            &pointer(&[field]),
+            format!("`{field}` is required"),
+        );
+        return None;
+    };
+    if !is_portable_key(&key) {
+        report.error(
+            "KS-WSP-004",
+            &path,
+            &pointer(&[field]),
+            format!("`{key}` cannot be a portable file name (KARF R-3)"),
+        );
+    } else if path != DefRef::new(kind, key.as_str()).path() {
+        report.error(
+            "KS-WSP-004",
+            &path,
+            &pointer(&[field]),
+            format!(
+                "a file holding `{key}` must be named {}.json (KARF R-3)",
+                key.to_lowercase()
+            ),
+        );
+    }
+    Some(Loaded {
+        r: DefRef::new(kind, key),
+        path,
+        body,
+    })
 }
 
 /// R-7: the manifest lists exactly the definition files present.

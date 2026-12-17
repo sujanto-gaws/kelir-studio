@@ -1,0 +1,210 @@
+//! The local API's routes (Studio UI §4). Errors are `error@1`, as the CLI's.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router, body::Bytes};
+use serde_json::{Map, Value, json};
+use studio_core::model::{DefRef, Kind};
+use studio_core::workspace::{self, App, MANIFEST};
+use studio_core::{KARF_VERSION, KsError, envs, git, kelir_rules, validate};
+
+use crate::{Studio, files};
+
+pub type Answer<T> = Result<T, Refusal>;
+
+/// An error and the HTTP status that goes with it.
+pub struct Refusal(pub StatusCode, pub KsError);
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        (self.0, Json(self.1.to_json())).into_response()
+    }
+}
+
+/// What the core refuses is a fault in the files, unless a route says else.
+impl From<KsError> for Refusal {
+    fn from(e: KsError) -> Self {
+        Refusal(StatusCode::UNPROCESSABLE_ENTITY, e)
+    }
+}
+
+pub fn routes() -> Router<Arc<Studio>> {
+    Router::new()
+        .route("/app", get(app))
+        .route("/definitions", get(definitions))
+        .route("/definitions/{kind}/{key}", get(definition))
+        .route("/validate", post(validate_app))
+        .route("/validate/body", post(validate_body))
+}
+
+pub async fn no_route() -> Refusal {
+    Refusal(
+        StatusCode::NOT_FOUND,
+        KsError::new("KS-SRV-702", "there is nothing here"),
+    )
+}
+
+pub async fn no_method() -> Refusal {
+    Refusal(
+        StatusCode::METHOD_NOT_ALLOWED,
+        KsError::new("KS-SRV-702", "this does not take that method"),
+    )
+}
+
+/// Reads files on a thread that may wait for the disk.
+async fn blocking<T: Send + 'static>(
+    studio: Arc<Studio>,
+    work: impl FnOnce(&Studio) -> T + Send + 'static,
+) -> Answer<T> {
+    tokio::task::spawn_blocking(move || work(&studio))
+        .await
+        .map_err(|_| {
+            Refusal(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                KsError::new("KS-SRV-799", "the server failed on this request"),
+            )
+        })
+}
+
+fn bad(why: impl Into<String>) -> Refusal {
+    Refusal(StatusCode::BAD_REQUEST, KsError::new("KS-SRV-708", why))
+}
+
+/// The request's body as a JSON object; none at all is an empty one.
+fn object(body: Result<Bytes, BytesRejection>) -> Answer<Map<String, Value>> {
+    let bytes = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Refusal(
+                e.status(),
+                KsError::new("KS-SRV-707", "the request is over 2 MiB"),
+            )
+        } else {
+            bad(e.body_text())
+        }
+    })?;
+    if bytes.is_empty() {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(_) => Err(bad("send a JSON object")),
+        Err(e) => Err(bad(format!("not JSON: {e}"))),
+    }
+}
+
+fn def_ref(v: &Map<String, Value>) -> Answer<DefRef> {
+    let text = |name: &str| v.get(name).and_then(Value::as_str);
+    let kind = text("kind")
+        .and_then(Kind::from_name)
+        .ok_or_else(|| bad("`kind` is form, workflow, document-type, list or menu"))?;
+    let key = text("key").ok_or_else(|| bad("`key` is required"))?;
+    Ok(DefRef::new(kind, key))
+}
+
+/// `GET /app`. An app that does not load is still answered, with the reason.
+async fn app(State(studio): State<Arc<Studio>>) -> Answer<Json<Value>> {
+    blocking(studio, |studio| {
+        let mut out = json!({
+            "manifest": null,
+            "root": studio.root.display().to_string(),
+            "gitBranch": git::branch(&studio.root),
+            "gitDirty": git::changes(&studio.root).map(|c| !c.is_empty()),
+            "karfVersion": KARF_VERSION,
+            "cliVersion": env!("CARGO_PKG_VERSION"),
+            "kelirSchemaVersion": kelir_rules::schema_version(),
+            "envs": [],
+        });
+        // S6: a manifest that links out of the app is not read either.
+        let opened = if workspace::is_inside(&studio.root, &studio.root.join(MANIFEST)) {
+            App::open(&studio.root)
+        } else {
+            Err(KsError::new("KS-SRV-701", "plugin.json leads out of the app").with_file(MANIFEST))
+        };
+        match opened {
+            Ok(app) => out["manifest"] = app.manifest(),
+            Err(e) => out["error"] = e.to_json(),
+        }
+        match envs::list(&studio.root) {
+            Ok(list) => {
+                out["envs"] = list
+                    .iter()
+                    .map(|e| json!({ "name": e.name, "baseUrl": e.base_url.as_str(), "tenant": e.tenant }))
+                    .collect();
+            }
+            Err(e) => out["envsError"] = e.to_json(),
+        }
+        Json(out)
+    })
+    .await
+}
+
+async fn definitions(State(studio): State<Arc<Studio>>) -> Answer<Json<Value>> {
+    blocking(studio, |studio| Json(files::definitions(studio))).await
+}
+
+async fn definition(
+    State(studio): State<Arc<Studio>>,
+    Path((kind, key)): Path<(String, String)>,
+) -> Answer<Json<Value>> {
+    let Some(kind) = Kind::from_name(&kind) else {
+        return Err(no_route().await);
+    };
+    let r = DefRef::new(kind, key);
+    blocking(studio, move |studio| {
+        files::definition(studio, &r).map(Json)
+    })
+    .await?
+}
+
+/// `POST /validate {only?}`: the same report as `kelir validate`. With `only`,
+/// what is wrong with those files and the manifest.
+async fn validate_app(
+    State(studio): State<Arc<Studio>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Json<Value>> {
+    let only = match object(body)?.get("only") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => {
+            let mut files = BTreeSet::from([MANIFEST.to_string()]);
+            for item in items {
+                let item = item
+                    .as_object()
+                    .ok_or_else(|| bad("`only` lists {kind, key}"))?;
+                files.insert(def_ref(item)?.path());
+            }
+            Some(files)
+        }
+        Some(_) => return Err(bad("`only` is a list")),
+    };
+    blocking(studio, move |studio| {
+        let mut report = validate::validate(&studio.root);
+        if let Some(only) = &only {
+            report.retain_files(only);
+        }
+        Json(report.to_json(false))
+    })
+    .await
+}
+
+/// `POST /validate/body {kind, key, body}`: the same, as if the file held
+/// `body`, which is not saved.
+async fn validate_body(
+    State(studio): State<Arc<Studio>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Json<Value>> {
+    let mut request = object(body)?;
+    let r = def_ref(&request)?;
+    let Some(Value::Object(body)) = request.remove("body") else {
+        return Err(bad("`body` is the definition, a JSON object"));
+    };
+    blocking(studio, move |studio| {
+        Json(validate::validate_body(&studio.root, &r, body).to_json(false))
+    })
+    .await
+}

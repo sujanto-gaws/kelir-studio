@@ -76,6 +76,10 @@ impl App {
         })
     }
 
+    pub fn manifest(&self) -> Value {
+        Value::Object(self.manifest.clone())
+    }
+
     pub fn plugin_id(&self) -> Result<&str> {
         self.manifest
             .get("pluginId")
@@ -293,6 +297,23 @@ pub fn find_root(start: &Path) -> Result<PathBuf> {
             )
             .with_hint("run this inside an app, pass --root, or create one with `kelir init`")
         })
+}
+
+/// Whether `path`, with every link followed, is in the app at `root`. What does
+/// not exist is judged by the nearest folder that does.
+pub fn is_inside(root: &Path, path: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    for at in path.ancestors() {
+        match at.canonicalize() {
+            Ok(real) => return real.starts_with(&root),
+            // A link that leads nowhere would be followed by a write.
+            Err(_) if at.symlink_metadata().is_ok() => return false,
+            Err(_) => {}
+        }
+    }
+    false
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8], dry_run: bool) -> Result<WriteOutcome> {

@@ -1495,7 +1495,7 @@ dependencies = [
 [[package]]
 name = "kelir-schema"
 version = "1.0.0"
-source = "git+https://github.com/sujanto-gaws/kelir?rev=a2d8592566357289c3cd664ee07cb8c381507858#a2d8592566357289c3cd664ee07cb8c381507858"
+source = "git+https://github.com/sujanto-gaws/kelir?rev=81230a8fa10bf823ba1a34939f336def53f804b7#81230a8fa10bf823ba1a34939f336def53f804b7"
 dependencies = [
  "bumpalo",
  "chrono",

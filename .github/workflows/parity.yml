@@ -1,0 +1,50 @@
+name: Parity
+
+# The CLI's verdict against a real Kelir's (plan §6 criterion 2). It builds
+# Kelir's release image, so it runs only when something that can change a
+# verdict changes. The recorded answers are checked on every pull request by
+# CI's ordinary test step.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/parity.yml
+      - scripts/parity.sh
+      - testdata/parity/**
+      - Cargo.lock
+      - crates/studio-core/Cargo.toml
+      - crates/studio-core/src/kelir_rules.rs
+      - crates/studio-core/tests/parity.rs
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parity:
+    name: Parity with Kelir
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: The same verdicts from the CLI and from Kelir
+        run: scripts/parity.sh

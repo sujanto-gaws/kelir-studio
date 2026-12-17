@@ -70,7 +70,7 @@ pub fn check(kind: Kind, body: &Map<String, Value>) -> Vec<Refusal> {
 /// A member name may itself hold a dot, so the path is read against the file:
 /// the reading that reaches deepest wins. What the file does not hold (a
 /// missing member) is split at its dots.
-fn pointer_of(body: &Map<String, Value>, path: &str) -> String {
+pub fn pointer_of(body: &Map<String, Value>, path: &str) -> String {
     let mut best = (0, Vec::new());
     descend_object(body, path, 0, &mut Vec::new(), &mut best);
     let (read, mut tokens) = best;

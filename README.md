@@ -7,6 +7,7 @@ Developer tooling for building [Kelir](https://github.com/sujanto-gaws/kelir) ap
 ```text
 cargo run --package kelir-cli -- --help
 cargo test --workspace          # unit tests, plus the CLI against an in-process stub Kelir
+scripts/parity.sh               # the same verdicts from the CLI and a real Kelir (needs docker)
 ```
 
 A first pull, in an app folder that has a `kelir.envs.json` naming the environment:

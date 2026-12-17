@@ -97,6 +97,23 @@ impl RemoteIndex {
         Ok(RemoteIndex::from_rows(rows))
     }
 
+    /// One definition's rows alone, as they are now.
+    pub async fn load_key(client: &Client, r: &DefRef) -> Result<RemoteIndex> {
+        let key: String = url::form_urlencoded::byte_serialize(r.key.as_bytes()).collect();
+        // The search also matches other keys and titles that contain this one.
+        let found = client
+            .list_all(&format!("{}?search={key}", r.kind.route()))
+            .await?;
+        let mut rows = Vec::new();
+        for value in found {
+            let row = Row::from(r.kind, value)?;
+            if row.key == r.key {
+                rows.push(row);
+            }
+        }
+        Ok(RemoteIndex::from_rows(rows))
+    }
+
     pub fn from_rows(rows: Vec<Row>) -> RemoteIndex {
         let mut by_ref: BTreeMap<DefRef, Vec<Row>> = BTreeMap::new();
         for row in rows {

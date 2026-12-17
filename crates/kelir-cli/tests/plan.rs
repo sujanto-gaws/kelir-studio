@@ -4,50 +4,8 @@ mod common;
 
 use std::fs;
 
-use common::{World, text};
-use kelir_stub::State;
+use common::{World, edit, ours, relabel_the_form, text};
 use serde_json::{Value, json};
-
-/// The fixture as the signed-in account (`u-1`) published it, its document
-/// type on the latest form, and no draft.
-fn ours() -> State {
-    let mut s = State::fixture();
-    s.forms.retain(|f| f["status"] != "DRAFT");
-    for row in s.forms.iter_mut().chain(&mut s.workflows) {
-        row["publishedBy"] = json!("u-1");
-    }
-    s.document_types[0]["formId"] = json!("f-5");
-    s.permissions.extend(GRANTS.map(String::from));
-    s
-}
-
-/// Every grant the app's writes and the tenant checks need.
-const GRANTS: [&str; 15] = [
-    "rad:form:create",
-    "rad:form:update",
-    "rad:form:publish",
-    "workflow:definition:create",
-    "workflow:definition:update",
-    "workflow:definition:publish",
-    "document-type:create",
-    "document-type:update",
-    "rad:list:create",
-    "rad:list:update",
-    "rad:menu:create",
-    "rad:menu:update",
-    "identity:role:read",
-    "identity:user:read",
-    "organization:department:read",
-];
-
-fn relabel_the_form(w: &World) {
-    edit(
-        w,
-        "forms/purchase_requisition.json",
-        "\"label\": \"Items\"",
-        "\"label\": \"Goods\"",
-    );
-}
 
 /// Who may submit, in the fixture's workflow.
 fn submitter(w: &World, rule: &str) {
@@ -72,12 +30,6 @@ fn schema_errors(plan: &Value) -> Vec<String> {
 fn definitions(w: &World) -> (Vec<Value>, Vec<Value>) {
     let s = w.stub.state.lock().unwrap();
     (s.forms.clone(), s.workflows.clone())
-}
-
-fn edit(w: &World, path: &str, from: &str, to: &str) {
-    let before = w.file(path);
-    assert!(before.contains(from), "{path} holds {from}");
-    fs::write(w.app.path().join(path), before.replace(from, to)).unwrap();
 }
 
 #[test]

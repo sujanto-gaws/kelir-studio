@@ -55,7 +55,51 @@ pub struct State {
     pub retired_keys: Vec<String>,
     /// Details a save is refused with, for every save.
     pub refuse_saves: Option<Value>,
+    /// Where a run is cut short, by the number of the write.
+    pub fault: Option<(usize, Fault)>,
+    /// Runs after each stored write, with its number: what someone else does
+    /// to the tenant meanwhile.
+    pub after_write: Option<AfterWrite>,
+    /// Definition writes stored.
+    pub writes: usize,
     issued: usize,
+}
+
+pub type AfterWrite = Box<dyn FnMut(&mut State, usize) + Send>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fault {
+    /// Kelir fails and stores nothing.
+    Before,
+    /// Kelir stores the write, and the caller never hears.
+    After,
+}
+
+impl State {
+    /// `updatedAt` of the write under way: a new time for each.
+    fn now(&self) -> Value {
+        json!(format!("2026-12-02T00:00:{:02}Z", self.writes % 60))
+    }
+
+    fn fails(&self, at: Fault) -> bool {
+        self.fault == Some((self.writes + usize::from(at == Fault::Before), at))
+    }
+
+    fn stored(&mut self) {
+        if let Some(mut f) = self.after_write.take() {
+            f(self, self.writes);
+            self.after_write = Some(f);
+        }
+    }
+}
+
+fn unavailable() -> Response {
+    refuse(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "UNAVAILABLE",
+        "Try later",
+        json!([]),
+    )
 }
 
 impl State {
@@ -511,9 +555,18 @@ async fn listing(
     if !authorised(&s, &headers) {
         return unauthorised();
     }
+    let search = q.get("search").map(|s| s.to_lowercase());
     let rows: Vec<Value> = coll
         .rows(&s)
         .iter()
+        .filter(|row| {
+            search.as_ref().is_none_or(|term| {
+                ["formKey", "workflowKey", "title", "name"]
+                    .iter()
+                    .filter_map(|f| row[*f].as_str())
+                    .any(|v| v.to_lowercase().contains(term))
+            })
+        })
         .map(|row| {
             let mut row = row.clone();
             if let Some(obj) = row.as_object_mut() {
@@ -700,7 +753,21 @@ async fn save(
             json!({ "valid": true, "publishable": dead.is_empty(), "publishDetails": dead }),
         );
     }
-    let mut row = base.unwrap_or_else(|| json!({ key: name }));
+    if !adds && base.as_ref().is_some_and(|b| b["status"] != "DRAFT") {
+        return refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            "Validation failed",
+            json!([ { "path": "status", "rule": "immutable", "code": "NOT_A_DRAFT",
+                      "message": "a published revision does not change" } ]),
+        );
+    }
+    if s.fails(Fault::Before) {
+        return unavailable();
+    }
+    s.writes += 1;
+    let mut row = base.unwrap_or_else(|| json!({ key: name, "createdAt": s.now() }));
+    row["updatedAt"] = s.now();
     for (field, value) in body.as_object().into_iter().flatten() {
         row[field] = value.clone();
     }
@@ -710,6 +777,11 @@ async fn save(
         row["status"] = json!("DRAFT");
         row["publishedBy"] = Value::Null;
         coll.rows_mut(&mut s).push(row.clone());
+        let lost = s.fails(Fault::After);
+        s.stored();
+        if lost {
+            return unavailable();
+        }
         return (
             StatusCode::CREATED,
             axum::Json(json!({ "success": true, "data": row })),
@@ -720,6 +792,11 @@ async fn save(
         if r["id"] == row["id"] {
             *r = row.clone();
         }
+    }
+    let lost = s.fails(Fault::After);
+    s.stored();
+    if lost {
+        return unavailable();
     }
     ok(row)
 }

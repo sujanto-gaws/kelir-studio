@@ -5,16 +5,18 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Action, Plan, Verb};
+use super::{Action, Blocked, Pin, Plan, Verb, ref_from_json};
 use crate::canonical;
+use crate::diff::Change;
 use crate::envs::Environment;
-use crate::error::Result;
+use crate::error::{KsError, Result};
 use crate::model::DefRef;
 use crate::workspace::App;
 
@@ -137,4 +139,168 @@ pub fn to_json(plan: &Plan, h: &Header) -> Value {
 
 pub fn to_bytes(plan: &Plan, h: &Header) -> Vec<u8> {
     canonical::to_bytes(None, &to_json(plan, h))
+}
+
+/// A plan read back from a file.
+#[derive(Debug)]
+pub struct Saved {
+    pub plan: Plan,
+    pub env: String,
+    created_at: DateTime<Utc>,
+    plugin_id: String,
+    base_url: String,
+    tenant: Option<String>,
+    workspace_digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanFile {
+    schema: String,
+    created_at: String,
+    app: AppPart,
+    target: TargetPart,
+    workspace_digest: String,
+    phases: Phases,
+    no_op: Vec<RefPart>,
+    blocked: Vec<Blocked>,
+    warnings: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppPart {
+    plugin_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TargetPart {
+    env: String,
+    base_url: String,
+    tenant: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Phases {
+    apply: Vec<ActionPart>,
+    publish: Vec<ActionPart>,
+}
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct RefPart(#[serde(deserialize_with = "ref_from_json")] DefRef);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionPart {
+    seq: usize,
+    action: Verb,
+    r#ref: RefPart,
+    pin: Option<Pin>,
+    desired_digest: String,
+    detail: String,
+    changes: Vec<Change>,
+    after: Vec<usize>,
+}
+
+impl From<ActionPart> for Action {
+    fn from(a: ActionPart) -> Action {
+        Action {
+            seq: a.seq,
+            verb: a.action,
+            r: a.r#ref.0,
+            pin: a.pin,
+            desired_digest: a.desired_digest,
+            detail: a.detail,
+            changes: a.changes,
+            after: a.after,
+        }
+    }
+}
+
+impl Saved {
+    pub fn parse(bytes: &[u8]) -> Result<Saved> {
+        let bad = |why: String| {
+            KsError::new("KS-USAGE-011", format!("not a saved plan: {why}"))
+                .with_hint("save one with `kelir plan --out <file>`")
+        };
+        let f: PlanFile = serde_json::from_slice(bytes).map_err(|e| bad(e.to_string()))?;
+        if f.schema != SCHEMA {
+            return Err(bad(format!("its schema is `{}`, not `{SCHEMA}`", f.schema)));
+        }
+        let created_at = DateTime::parse_from_rfc3339(&f.created_at)
+            .map_err(|e| bad(format!("`createdAt`: {e}")))?
+            .to_utc();
+        let actions = |of: Vec<ActionPart>| of.into_iter().map(Action::from).collect::<Vec<_>>();
+        let plan = Plan {
+            apply: actions(f.phases.apply),
+            publish: actions(f.phases.publish),
+            no_op: f.no_op.into_iter().map(|r| r.0).collect(),
+            blocked: f.blocked,
+            warnings: f.warnings,
+        };
+        // A pin's id becomes part of a route.
+        for a in plan.actions() {
+            if let Some(Pin::Versioned { id, .. } | Pin::InPlace { id, .. }) = &a.pin
+                && !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            {
+                return Err(bad(format!("`{id}` is not an id")));
+            }
+        }
+        Ok(Saved {
+            plan,
+            env: f.target.env,
+            created_at,
+            plugin_id: f.app.plugin_id,
+            base_url: f.target.base_url,
+            tenant: f.target.tenant,
+            workspace_digest: f.workspace_digest,
+        })
+    }
+
+    /// System Design §8.5: the plan is for this environment and these files,
+    /// and recent enough. Nothing is asked of the tenant.
+    pub fn check(&self, app: &App, env: &Environment, max_age: Duration) -> Result<()> {
+        let here = env.base_url.as_str().trim_end_matches('/');
+        if self.env != env.name || self.base_url != here || self.tenant != env.tenant {
+            let label = |env: &str, url: &str, tenant: &Option<String>| match tenant {
+                Some(t) => format!("{env} ({url}, tenant {t})"),
+                None => format!("{env} ({url})"),
+            };
+            return Err(KsError::new(
+                "KS-EXEC-303",
+                format!(
+                    "the plan is for {}, and not for {}",
+                    label(&self.env, &self.base_url, &self.tenant),
+                    label(&env.name, here, &env.tenant)
+                ),
+            )
+            .with_env(&env.name));
+        }
+        if self.plugin_id != app.plugin_id()? || self.workspace_digest != workspace_digest(app)? {
+            return Err(KsError::new(
+                "KS-EXEC-302",
+                "the app's files are not the ones the plan was made from",
+            )
+            .with_hint("plan again, or check out the commit the plan names"));
+        }
+        let age = DateTime::<Utc>::from(SystemTime::now()) - self.created_at;
+        if age.to_std().is_ok_and(|age| age > max_age) {
+            return Err(KsError::new(
+                "KS-EXEC-304",
+                format!("the plan is {} old", duration(age.num_minutes())),
+            )
+            .with_hint("plan again, or pass a longer --max-plan-age"));
+        }
+        Ok(())
+    }
+}
+
+fn duration(minutes: i64) -> String {
+    match minutes {
+        m if m < 120 => format!("{m} min"),
+        m if m < 48 * 60 => format!("{} h", m / 60),
+        m => format!("{} days", m / (24 * 60)),
+    }
 }

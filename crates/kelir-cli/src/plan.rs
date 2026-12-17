@@ -16,15 +16,32 @@ use crate::{
     Cli, Format, Target, authenticated, parse_refs, print_violations, require_app, tenant_label,
 };
 
-pub struct Args<'a> {
-    pub only: &'a [String],
-    pub detailed_exitcode: bool,
-    pub opts: PlanOptions,
+/// What `plan` and `apply` both take to make a plan.
+#[derive(clap::Args)]
+pub struct PlanFlags {
+    /// Just this definition, as <kind>/<key> (repeatable)
+    #[arg(long, value_name = "KIND/KEY")]
+    pub only: Vec<String>,
+    /// Take over forms and workflows another account published under these keys
+    #[arg(long)]
+    pub adopt: bool,
+    /// Plan over a live revision someone else published since
+    #[arg(long)]
+    pub replace_drifted: bool,
+    /// Plan over drafts that were not written from this workspace
+    #[arg(long)]
+    pub replace_drafts: bool,
+    /// Have Kelir check every form and workflow write without storing it
+    #[arg(long)]
     pub verify: bool,
-    pub out: Option<&'a Path>,
 }
 
-pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
+pub async fn command(
+    cli: &Cli,
+    flags: &PlanFlags,
+    detailed_exitcode: bool,
+    out: Option<&Path>,
+) -> Result<u8> {
     let app = require_app(cli)?;
     // FR-PLAN-001: nothing is asked of the tenant for an invalid app.
     let report = validation::validate(&app.root);
@@ -32,43 +49,53 @@ pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
         print_violations(cli, &report, false);
         return Ok(2);
     }
-    let refs = scope(&app, args.only)?;
+    scope(&app, &flags.only)?;
     let (target, _) = authenticated(cli, Some(&app)).await?;
-    if args.verify {
-        plan::require_dry_run(&target.client).await?;
+    let (plan, account) = fresh(&app, &target, flags).await?;
+    if let Some(out) = out {
+        let json = file::to_bytes(&plan, &header(&app, &target, account.clone())?);
+        fs::write(out, &json).map_err(|e| {
+            KsError::new(
+                "KS-USAGE-010",
+                format!("cannot write {}: {e}", out.display()),
+            )
+        })?;
     }
-    let me = Me::load(&target.client).await?;
-    let account = me.username.clone();
-    let plan = make(&app, &target, &refs, me, args).await?;
-    if args.out.is_some() || cli.format == Format::Json {
-        let json = file::to_bytes(&plan, &header(&app, &target, account)?);
-        if let Some(out) = args.out {
-            fs::write(out, &json).map_err(|e| {
-                KsError::new(
-                    "KS-USAGE-010",
-                    format!("cannot write {}: {e}", out.display()),
-                )
-            })?;
-        }
-        if cli.format == Format::Json {
-            print!("{}", String::from_utf8_lossy(&json));
-        }
-    }
-    if cli.format == Format::Text {
-        print(cli, &app, &target, &plan)?;
-        if let Some(out) = args.out
-            && !cli.quiet
-        {
-            println!("Saved to {}.", out.display());
+    match cli.format {
+        Format::Json => print_json(&app, &target, &plan, account)?,
+        Format::Text => {
+            print_text(cli, &app, &target, &plan)?;
+            if let Some(out) = out
+                && !cli.quiet
+            {
+                println!("Saved to {}.", out.display());
+            }
         }
     }
     Ok(if !plan.blocked.is_empty() {
         4
-    } else if args.detailed_exitcode && plan.has_changes() {
+    } else if detailed_exitcode && plan.has_changes() {
         10
     } else {
         0
     })
+}
+
+/// A plan made now, and the username it was made as.
+pub async fn fresh(app: &App, target: &Target, flags: &PlanFlags) -> Result<(Plan, String)> {
+    let refs = scope(app, &flags.only)?;
+    if flags.verify {
+        plan::require_dry_run(&target.client).await?;
+    }
+    let me = Me::load(&target.client).await?;
+    let account = me.username.clone();
+    Ok((make(app, target, &refs, me, flags).await?, account))
+}
+
+pub fn print_json(app: &App, target: &Target, plan: &Plan, account: String) -> Result<()> {
+    let json = file::to_bytes(plan, &header(app, target, account)?);
+    print!("{}", String::from_utf8_lossy(&json));
+    Ok(())
 }
 
 /// What the plan covers: the manifest's definitions, or the selected ones of them.
@@ -107,7 +134,7 @@ async fn make(
     target: &Target,
     refs: &[DefRef],
     me: Me,
-    args: &Args<'_>,
+    flags: &PlanFlags,
 ) -> Result<Plan> {
     let index = RemoteIndex::load(&target.client).await?;
     let held = plan::read(&target.client, &index, refs, &me).await?;
@@ -128,10 +155,15 @@ async fn make(
         last_apply: plan::last_apply(app, &target.env.name),
         refused: BTreeMap::new(),
     };
-    plan::make(&target.client, facts, &args.opts, args.verify).await
+    let opts = PlanOptions {
+        adopt: flags.adopt,
+        replace_drifted: flags.replace_drifted,
+        replace_drafts: flags.replace_drafts,
+    };
+    plan::make(&target.client, facts, &opts, flags.verify).await
 }
 
-fn print(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<()> {
+pub fn print_text(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<()> {
     if cli.quiet && plan.blocked.is_empty() {
         return Ok(());
     }

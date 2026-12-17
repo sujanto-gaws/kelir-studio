@@ -3,7 +3,7 @@
 //!
 //! Changes read from the remote to the local file: what `apply` would change.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use similar::TextDiff;
 
@@ -11,14 +11,14 @@ use similar::TextDiff;
 /// field is one `add`, not a cascade of `replace`s.
 const IDENTITIES: [&str; 5] = ["key", "code", "columnKey", "filterKey", "workflowKey"];
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub op: Op,
     pub path: String,
     pub summary: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Op {
     Add,

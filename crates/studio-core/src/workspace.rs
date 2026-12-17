@@ -244,6 +244,12 @@ impl App {
         write_if_changed(&self.definition_path(r), &bytes, dry_run)
     }
 
+    /// Writes local, uncommitted tool data under `.kelir/` (KARF R-5).
+    pub fn write_local(&self, name: &str, value: &Value) -> Result<()> {
+        let path = self.root.join(".kelir").join(name);
+        write_if_changed(&path, &canonical::to_bytes(None, value), false).map(drop)
+    }
+
     /// Deletes a definition file; `false` when there was none.
     pub fn remove_definition(&self, r: &DefRef, dry_run: bool) -> Result<bool> {
         let path = self.definition_path(r);

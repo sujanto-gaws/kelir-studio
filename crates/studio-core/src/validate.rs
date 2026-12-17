@@ -1632,8 +1632,7 @@ mod tests {
 
         // Accepted at save, refused at publish.
         f.edit(Kind::Form, "pr_form", |v| {
-            v["definition"]["components"] =
-                json!([field(json!({ "var": { "if": [true, "a", "b"] } }))])
+            v["definition"]["components"] = json!([field(json!({ "var": { "+": [1, 2] } }))])
         });
         assert_eq!(
             refused(&f),

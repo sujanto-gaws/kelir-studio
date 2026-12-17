@@ -97,6 +97,10 @@ pub fn exit_code_for(code: &str) -> u8 {
     if code == "KS-ENV-007" {
         return 7;
     }
+    // Kelir's refusal, not a plan gone stale.
+    if code == "KS-EXEC-306" {
+        return 4;
+    }
     let area = code.split('-').nth(1).unwrap_or("");
     match area {
         "USAGE" => 1,

@@ -236,6 +236,16 @@ impl Client {
     pub async fn dry_run(&self, path: &str, body: &Value, put: bool) -> Result<Value> {
         let mut url = self.api(path);
         url.query_pairs_mut().append_pair("dryRun", "true");
+        self.save(url, body, put).await
+    }
+
+    /// A definition write. It is never sent twice: a timeout does not say
+    /// whether Kelir stored it.
+    pub async fn write(&self, path: &str, body: &Value, put: bool) -> Result<Value> {
+        self.save(self.api(path), body, put).await
+    }
+
+    async fn save(&self, url: Url, body: &Value, put: bool) -> Result<Value> {
         let req = if put {
             self.http.put(url)
         } else {
@@ -332,7 +342,7 @@ impl Client {
                         .unwrap_or_else(|| "the account lacks a grant".into())
                 ),
             )
-            .with_hint("the account needs the read grant for each kind (SDD §6)"),
+            .with_hint("the account needs the grant for this call (SDD §6)"),
             404 if error.is_none() => {
                 KsError::new("KS-REMOTE-404", format!("{env} has no such route"))
                     .with_hint("is the target Kelir 1.x?")

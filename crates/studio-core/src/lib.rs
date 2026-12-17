@@ -9,6 +9,7 @@ pub mod canonical;
 pub mod diff;
 pub mod envs;
 pub mod error;
+pub mod exec;
 pub mod index;
 pub mod kelir_rules;
 pub mod model;

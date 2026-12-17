@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kelir_schema::workflow::domain::graph::{self, AssigneeType, AssignmentRule, Graph};
 use serde_json::{Value, json};
 
-use super::{Action, Blocked, Facts, Pin, Plan, Verb};
+use super::{Action, Blocked, Facts, Me, Pin, Plan, Verb};
 use crate::error::{KsError, Result};
 use crate::kelir_rules::pointer_of;
 use crate::model::{DefRef, Kind};
@@ -78,29 +78,60 @@ pub async fn run(client: &Client, plan: &Plan, facts: &Facts, verify: bool) -> R
     Ok(found)
 }
 
-fn grants(plan: &Plan, facts: &Facts, found: &mut Findings) {
-    let mut missing: BTreeMap<(&DefRef, &str), Vec<&str>> = BTreeMap::new();
-    for a in plan.actions() {
+/// The grants `actions` need that `me` does not hold, with the verbs that
+/// need each.
+fn missing<'a>(
+    actions: &'a [Action],
+    me: &Me,
+) -> BTreeMap<(&'a DefRef, &'static str), Vec<&'a str>> {
+    let mut missing: BTreeMap<_, Vec<&str>> = BTreeMap::new();
+    for a in actions {
         let grant = grant(a.verb, a.r.kind);
-        if !facts.me.permissions.contains(grant) {
+        if !me.permissions.contains(grant) {
             missing
                 .entry((&a.r, grant))
                 .or_default()
                 .push(a.verb.name());
         }
     }
-    for ((r, grant), verbs) in missing {
-        found
-            .add(
-                r,
-                "KS-PLAN-220",
-                format!(
-                    "{} does not hold `{grant}`, which {} needs",
-                    facts.me.username,
-                    verbs.join(" and ")
-                ),
-            )
-            .hint = Some("sign in as an account that holds it, or ask for the grant".into());
+    missing
+}
+
+/// What keeps `me` from applying: a block per definition and grant.
+pub fn missing_to_apply(plan: &Plan, me: &Me) -> Vec<Blocked> {
+    missing(&plan.apply, me)
+        .into_iter()
+        .map(|((r, grant), verbs)| Blocked {
+            r#ref: r.clone(),
+            code: "KS-PLAN-220".into(),
+            reason: format!(
+                "{} does not hold `{grant}`, which {} needs",
+                me.username,
+                verbs.join(" and ")
+            ),
+            pointer: None,
+            hint: Some("sign in as an account that holds it, or ask for the grant".into()),
+            kelir_code: None,
+        })
+        .collect()
+}
+
+/// Going live may be someone else's job, so what `publish` needs and this
+/// account lacks is a warning here.
+fn grants(plan: &Plan, facts: &Facts, found: &mut Findings) {
+    for b in missing_to_apply(plan, &facts.me) {
+        found.refused.entry(b.r#ref.clone()).or_default().push(b);
+    }
+    let publish: BTreeSet<String> = missing(&plan.publish, &facts.me)
+        .into_keys()
+        .map(|(_, grant)| format!("`{grant}`"))
+        .collect();
+    if !publish.is_empty() {
+        found.warnings.push(format!(
+            "{} cannot publish this: it needs {}",
+            facts.me.username,
+            publish.into_iter().collect::<Vec<_>>().join(", ")
+        ));
     }
 }
 

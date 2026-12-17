@@ -2,6 +2,7 @@
 //! `login`, `logout`, `whoami`, `pull` and `diff` (plan S-15). `validate`
 //! waits for K1.
 
+mod apply;
 mod plan;
 
 use std::collections::BTreeSet;
@@ -9,6 +10,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -18,7 +20,6 @@ use studio_core::envs::{self, Environment};
 use studio_core::index::RemoteIndex;
 use studio_core::kelir_rules;
 use studio_core::model::DefRef;
-use studio_core::plan::PlanOptions;
 use studio_core::pull::{self, Outcome, PullOptions, Scope};
 use studio_core::read::{self, DiffState};
 use studio_core::remote::{Client, KelirVersion};
@@ -26,6 +27,8 @@ use studio_core::secret::Secret;
 use studio_core::validate::{self as validation, Severity};
 use studio_core::workspace::{self, App, InitOptions, WriteOutcome};
 use studio_core::{KsError, Result};
+
+use crate::plan::PlanFlags;
 
 /// What `--version` reports (CLI Specification, global options).
 static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
@@ -168,27 +171,29 @@ enum Command {
     },
     /// Show what apply and publish would change; changes nothing
     Plan {
-        /// Just this definition, as <kind>/<key> (repeatable)
-        #[arg(long, value_name = "KIND/KEY")]
-        only: Vec<String>,
+        #[command(flatten)]
+        flags: PlanFlags,
         /// Exit 10 when there is anything to do
         #[arg(long)]
         detailed_exitcode: bool,
-        /// Take over forms and workflows another account published under these keys
-        #[arg(long)]
-        adopt: bool,
-        /// Plan over a live revision someone else published since
-        #[arg(long)]
-        replace_drifted: bool,
-        /// Plan over drafts that were not written from this workspace
-        #[arg(long)]
-        replace_drafts: bool,
-        /// Have Kelir check every form and workflow write without storing it
-        #[arg(long)]
-        verify: bool,
         /// Save the plan as JSON
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
+    },
+    /// Stage a plan's forms and workflows as drafts, which users do not see
+    Apply {
+        /// A plan saved with `kelir plan --out`; without one, apply plans first
+        #[arg(value_name = "PLAN.JSON",
+              conflicts_with_all = ["only", "adopt", "replace_drifted", "replace_drafts", "verify"])]
+        plan: Option<PathBuf>,
+        #[command(flatten)]
+        flags: PlanFlags,
+        /// Write without asking
+        #[arg(long)]
+        auto_approve: bool,
+        /// Refuse a saved plan older than this, such as 30m, 24h or 7d
+        #[arg(long, value_name = "AGE", default_value = "24h", value_parser = age)]
+        max_plan_age: Duration,
     },
 }
 
@@ -239,12 +244,11 @@ fn report_error(e: &KsError, format: Format) {
             {
                 for d in details {
                     let field = |f: &str| d.get(f).and_then(Value::as_str).unwrap_or("");
-                    eprintln!(
-                        "  {}: {} — {}",
-                        field("path"),
-                        field("code"),
-                        field("message")
-                    );
+                    let place = match (&e.file, field("pointer")) {
+                        (Some(file), p) if !p.is_empty() => format!("{file}#{p}"),
+                        _ => field("path").to_string(),
+                    };
+                    eprintln!("  {place}: {} — {}", field("code"), field("message"));
                 }
             }
             if let Some(hint) = &e.hint {
@@ -333,26 +337,23 @@ async fn run(cli: Cli) -> Result<u8> {
             exit_code,
         } => diff_command(&cli, only, *unified, *exit_code).await,
         Command::Plan {
-            only,
+            flags,
             detailed_exitcode,
-            adopt,
-            replace_drifted,
-            replace_drafts,
-            verify,
             out,
+        } => plan::command(&cli, flags, *detailed_exitcode, out.as_deref()).await,
+        Command::Apply {
+            plan,
+            flags,
+            auto_approve,
+            max_plan_age,
         } => {
-            let args = plan::Args {
-                only,
-                detailed_exitcode: *detailed_exitcode,
-                verify: *verify,
-                out: out.as_deref(),
-                opts: PlanOptions {
-                    adopt: *adopt,
-                    replace_drifted: *replace_drifted,
-                    replace_drafts: *replace_drafts,
-                },
+            let args = apply::Args {
+                plan: plan.as_deref(),
+                flags,
+                auto_approve: *auto_approve,
+                max_plan_age: *max_plan_age,
             };
-            plan::command(&cli, &args).await
+            apply::command(&cli, &args).await
         }
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
         Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),
@@ -381,6 +382,23 @@ fn parse_refs(only: &[String]) -> Result<Vec<DefRef>> {
 
 fn no_input(cli: &Cli) -> bool {
     cli.no_input || std::env::var("CI").is_ok_and(|v| v == "true")
+}
+
+/// `30m`, `24h` or `7d`.
+fn age(text: &str) -> std::result::Result<Duration, String> {
+    let unit = |c: char| match c {
+        'm' => Some(60),
+        'h' => Some(60 * 60),
+        'd' => Some(24 * 60 * 60),
+        _ => None,
+    };
+    text.char_indices()
+        .last()
+        .and_then(|(i, c)| {
+            let count: u64 = text[..i].parse().ok()?;
+            count.checked_mul(unit(c)?).map(Duration::from_secs)
+        })
+        .ok_or_else(|| "give a number and m, h or d, such as 24h".to_string())
 }
 
 fn env_name(cli: &Cli) -> Result<&str> {
@@ -416,8 +434,7 @@ struct Target {
 
 /// The environment, a client, and the version gate before any other call
 /// (FR-ENV-006).
-async fn connect(cli: &Cli, app: Option<&App>) -> Result<Target> {
-    let name = env_name(cli)?;
+async fn connect(cli: &Cli, app: Option<&App>, name: &str) -> Result<Target> {
     let here = PathBuf::from(".");
     let base: &Path = app.map(|a| a.root.as_path()).unwrap_or(&here);
     let base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
@@ -436,7 +453,15 @@ async fn connect(cli: &Cli, app: Option<&App>) -> Result<Target> {
 }
 
 async fn authenticated(cli: &Cli, app: Option<&App>) -> Result<(Target, AuthSource)> {
-    let mut target = connect(cli, app).await?;
+    authenticated_to(cli, app, env_name(cli)?).await
+}
+
+async fn authenticated_to(
+    cli: &Cli,
+    app: Option<&App>,
+    name: &str,
+) -> Result<(Target, AuthSource)> {
+    let mut target = connect(cli, app, name).await?;
     let sessions = Sessions::system()?;
     let source = sessions
         .authenticate(&mut target.client, &target.env, &|name: &str| {
@@ -455,7 +480,7 @@ fn tenant_label(env: &Environment) -> String {
 
 async fn login(cli: &Cli, username: Option<&str>) -> Result<u8> {
     let app = find_app(cli)?;
-    let mut target = connect(cli, app.as_ref()).await?;
+    let mut target = connect(cli, app.as_ref(), env_name(cli)?).await?;
     let interactive = !no_input(cli) && std::io::stdin().is_terminal();
     let username = match username
         .map(str::to_string)

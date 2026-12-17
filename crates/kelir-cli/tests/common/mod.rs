@@ -83,3 +83,50 @@ pub fn kelir(dir: &Path, args: &[&str], with_token: bool) -> Output {
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
+
+/// The fixture as the signed-in account (`u-1`) published it, its document
+/// type on the latest form, and no draft.
+pub fn ours() -> State {
+    let mut s = State::fixture();
+    s.forms.retain(|f| f["status"] != "DRAFT");
+    for row in s.forms.iter_mut().chain(&mut s.workflows) {
+        row["publishedBy"] = json!("u-1");
+    }
+    s.document_types[0]["formId"] = json!("f-5");
+    s.permissions.extend(GRANTS.map(String::from));
+    s
+}
+
+/// Every grant the app's writes and the tenant checks need.
+pub const GRANTS: [&str; 15] = [
+    "rad:form:create",
+    "rad:form:update",
+    "rad:form:publish",
+    "workflow:definition:create",
+    "workflow:definition:update",
+    "workflow:definition:publish",
+    "document-type:create",
+    "document-type:update",
+    "rad:list:create",
+    "rad:list:update",
+    "rad:menu:create",
+    "rad:menu:update",
+    "identity:role:read",
+    "identity:user:read",
+    "organization:department:read",
+];
+
+pub fn edit(w: &World, path: &str, from: &str, to: &str) {
+    let before = w.file(path);
+    assert!(before.contains(from), "{path} holds {from}");
+    fs::write(w.app.path().join(path), before.replace(from, to)).unwrap();
+}
+
+pub fn relabel_the_form(w: &World) {
+    edit(
+        w,
+        "forms/purchase_requisition.json",
+        "\"label\": \"Items\"",
+        "\"label\": \"Goods\"",
+    );
+}

@@ -6,13 +6,13 @@
 mod checks;
 pub mod file;
 
-pub use checks::require_dry_run;
+pub use checks::{missing_to_apply, require_dry_run};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use futures::{StreamExt, TryStreamExt, stream};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::canonical;
@@ -154,7 +154,7 @@ pub struct Facts {
     pub refused: BTreeMap<DefRef, Vec<Blocked>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verb {
     Create,
@@ -192,7 +192,7 @@ impl Verb {
 
 /// What the planner read, which the executor compares again before it writes
 /// (System Design §8.3).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "kebab-case",
@@ -231,9 +231,9 @@ pub struct Action {
     pub after: Vec<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blocked {
-    #[serde(serialize_with = "ref_json")]
+    #[serde(serialize_with = "ref_json", deserialize_with = "ref_from_json")]
     pub r#ref: DefRef,
     pub code: String,
     pub reason: String,
@@ -248,6 +248,19 @@ pub struct Blocked {
 
 fn ref_json<S: serde::Serializer>(r: &DefRef, s: S) -> std::result::Result<S::Ok, S::Error> {
     json!({ "kind": r.kind.name(), "key": r.key }).serialize(s)
+}
+
+#[derive(Deserialize)]
+struct NamedRef {
+    kind: String,
+    key: String,
+}
+
+fn ref_from_json<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<DefRef, D::Error> {
+    let NamedRef { kind, key } = NamedRef::deserialize(d)?;
+    let kind = Kind::from_name(&kind)
+        .ok_or_else(|| serde::de::Error::custom(format!("`{kind}` is not a kind")))?;
+    Ok(DefRef::new(kind, key))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

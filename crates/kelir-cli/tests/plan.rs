@@ -511,3 +511,69 @@ fn member_order_alone_is_not_a_change() {
         text(&out.stdout)
     );
 }
+
+/// One person drafts and another account publishes: the app's forms are the
+/// ones the environment's account published.
+#[test]
+fn the_environments_account_owns_the_app_whoever_plans() {
+    let w = World::new(ours());
+    w.adopt();
+    relabel_the_form(&w);
+    let account = |name: &str| {
+        let mut envs = w.json_file("kelir.envs.json");
+        envs["environments"]["dev"]["account"] = json!(name);
+        fs::write(w.app.path().join("kelir.envs.json"), envs.to_string()).unwrap();
+    };
+    let publisher = |id: &str| {
+        let mut s = w.stub.state.lock().unwrap();
+        for f in &mut s.forms {
+            f["publishedBy"] = json!(id);
+        }
+    };
+    let plan = || {
+        let out = w.run(&["plan", "--env", "dev"]);
+        (out.status.code(), text(&out.stdout))
+    };
+    w.stub.state.lock().unwrap().user_ids = vec!["u-ci-old".into(), "u-ci".into()];
+    account("ci");
+
+    publisher("u-ci");
+    let (code, said) = plan();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("warning"), "{said}");
+
+    // What andi published is not ci's.
+    publisher("u-1");
+    let (code, said) = plan();
+    assert_eq!(code, Some(4));
+    assert!(
+        said.contains("ci has published no revision of it"),
+        "{said}"
+    );
+
+    // Drift is checked against ci too.
+    publisher("u-ci");
+    w.stub.state.lock().unwrap().forms[1]["publishedBy"] = json!("u-other");
+    let (code, said) = plan();
+    assert_eq!(code, Some(4));
+    assert!(said.contains("KS-PLAN-202"), "{said}");
+
+    // Where ci cannot be looked up, the signed-in account stands in.
+    publisher("u-1");
+    w.stub.state.lock().unwrap().user_ids.pop();
+    let (code, said) = plan();
+    assert_eq!(code, Some(0));
+    assert!(said.contains("the environment names ci, which is no user there: ownership goes by andi, and drift is not checked"), "{said}");
+    w.stub
+        .state
+        .lock()
+        .unwrap()
+        .permissions
+        .retain(|p| p != "identity:user:read");
+    let (code, said) = plan();
+    assert_eq!(code, Some(0));
+    assert!(
+        said.contains("andi does not hold `identity:user:read` to look it up"),
+        "{said}"
+    );
+}

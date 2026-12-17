@@ -77,6 +77,10 @@ impl App {
             })
     }
 
+    pub fn version(&self) -> Option<&str> {
+        self.manifest.get("version").and_then(Value::as_str)
+    }
+
     /// The manifest's `kelirVersion` range, if it sets one.
     pub fn kelir_version(&self) -> Result<Option<Range>> {
         match self.manifest.get("kelirVersion") {

@@ -13,6 +13,7 @@ pub mod index;
 pub mod kelir_rules;
 pub mod model;
 pub mod normalise;
+pub mod plan;
 pub mod pull;
 pub mod range;
 pub mod read;

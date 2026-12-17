@@ -2,6 +2,8 @@
 //! `login`, `logout`, `whoami`, `pull` and `diff` (plan S-15). `validate`
 //! waits for K1.
 
+mod plan;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ use studio_core::envs::{self, Environment};
 use studio_core::index::RemoteIndex;
 use studio_core::kelir_rules;
 use studio_core::model::DefRef;
+use studio_core::plan::PlanOptions;
 use studio_core::pull::{self, Outcome, PullOptions, Scope};
 use studio_core::read::{self, DiffState};
 use studio_core::remote::{Client, KelirVersion};
@@ -163,6 +166,24 @@ enum Command {
         #[arg(long)]
         exit_code: bool,
     },
+    /// Show what apply and publish would change; changes nothing
+    Plan {
+        /// Just this definition, as <kind>/<key> (repeatable)
+        #[arg(long, value_name = "KIND/KEY")]
+        only: Vec<String>,
+        /// Exit 10 when there is anything to do
+        #[arg(long)]
+        detailed_exitcode: bool,
+        /// Take over forms and workflows another account published under these keys
+        #[arg(long)]
+        adopt: bool,
+        /// Plan over a live revision someone else published since
+        #[arg(long)]
+        replace_drifted: bool,
+        /// Plan over drafts that were not written from this workspace
+        #[arg(long)]
+        replace_drafts: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -305,6 +326,24 @@ async fn run(cli: Cli) -> Result<u8> {
             unified,
             exit_code,
         } => diff_command(&cli, only, *unified, *exit_code).await,
+        Command::Plan {
+            only,
+            detailed_exitcode,
+            adopt,
+            replace_drifted,
+            replace_drafts,
+        } => {
+            let args = plan::Args {
+                only,
+                detailed_exitcode: *detailed_exitcode,
+                opts: PlanOptions {
+                    adopt: *adopt,
+                    replace_drifted: *replace_drifted,
+                    replace_drafts: *replace_drafts,
+                },
+            };
+            plan::command(&cli, &args).await
+        }
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
         Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),
     }
@@ -717,6 +756,11 @@ fn validate_command(cli: &Cli, strict: bool, paths: &[PathBuf]) -> Result<u8> {
     if let Some(only) = relative_paths(&root, paths)? {
         report.retain_files(&only);
     }
+    print_violations(cli, &report, strict);
+    Ok(if report.ok(strict) { 0 } else { 2 })
+}
+
+fn print_violations(cli: &Cli, report: &validation::Report, strict: bool) {
     let (errors, warnings) = (
         report.count(Severity::Error),
         report.count(Severity::Warning),
@@ -762,7 +806,6 @@ fn validate_command(cli: &Cli, strict: bool, paths: &[PathBuf]) -> Result<u8> {
             println!("not checked offline: {}", validation::DEFERRED.join(", "));
         }
     }
-    Ok(if ok { 0 } else { 2 })
 }
 
 /// `kelir fmt` (FR-WSP-005).

@@ -195,6 +195,8 @@ pub struct DefDiff {
     pub r: DefRef,
     pub state: DiffState,
     pub remote_label: Option<String>,
+    /// What the tenant holds as a file, laid out as the app's own.
+    pub remote: Option<Vec<u8>>,
     pub changes: Vec<Change>,
     pub unified: Option<String>,
     /// The `!` lines: pins, newer drafts, menus that are not the app's.
@@ -238,12 +240,16 @@ pub fn compare(app: &App, remotes: Vec<Remote>) -> Result<Vec<DefDiff>> {
             RemoteState::Absent => None,
         };
         let path = r.path();
+        let mut bytes = remote_body
+            .as_ref()
+            .map(|b| canonical::to_bytes(Some(r.kind), b));
         let (state, changes, unified) = match (&local, &remote_body) {
             (Some(local), Some(remote)) => {
                 let remote =
                     &canonical::in_order_of(&normalise::as_in(r.kind, remote, local), local);
                 let lb = canonical::to_bytes(Some(r.kind), local);
                 let rb = canonical::to_bytes(Some(r.kind), remote);
+                bytes = Some(rb.clone());
                 if lb == rb {
                     (DiffState::Same, Vec::new(), None)
                 } else {
@@ -268,6 +274,7 @@ pub fn compare(app: &App, remotes: Vec<Remote>) -> Result<Vec<DefDiff>> {
             r,
             state,
             remote_label,
+            remote: bytes,
             changes,
             unified,
             notes,

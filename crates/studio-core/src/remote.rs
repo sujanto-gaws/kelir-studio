@@ -51,6 +51,7 @@ pub struct Client {
     root: Url,
     env: String,
     bearer: Option<Secret>,
+    read_only: bool,
 }
 
 impl Client {
@@ -78,6 +79,7 @@ impl Client {
             root: env.base_url.clone(),
             env: env.name.clone(),
             bearer: None,
+            read_only: false,
         })
     }
 
@@ -87,6 +89,21 @@ impl Client {
 
     pub fn set_bearer(&mut self, token: Secret) {
         self.bearer = Some(token);
+    }
+
+    /// From here on this client sends `GET` and nothing else. For the studio,
+    /// which signs in first and never writes to Kelir (Studio UI S9).
+    pub fn read_only(mut self) -> Client {
+        self.read_only = true;
+        self
+    }
+
+    fn may_write(&self) -> Result<()> {
+        if self.read_only {
+            let why = "the studio only reads from Kelir, and did not send this";
+            return Err(KsError::new("KS-SRV-710", why).with_env(&self.env));
+        }
+        Ok(())
     }
 
     fn url(&self, path: &str) -> Url {
@@ -235,6 +252,7 @@ impl Client {
 
     /// `POST /api/v1<path>`; `None` for a 204.
     pub async fn post(&self, path: &str, body: &Value, with_auth: bool) -> Result<Option<Value>> {
+        self.may_write()?;
         let mut req = self.http.post(self.api(path)).json(body);
         if with_auth {
             req = self.authed(req);
@@ -259,12 +277,14 @@ impl Client {
     }
 
     pub async fn delete(&self, path: &str) -> Result<()> {
+        self.may_write()?;
         let req = self.authed(self.http.delete(self.api(path)));
         let resp = self.send(req).await?;
         self.read(resp).await.map(drop)
     }
 
     async fn save(&self, url: Url, body: &Value, put: bool) -> Result<Value> {
+        self.may_write()?;
         let req = if put {
             self.http.put(url)
         } else {

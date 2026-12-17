@@ -18,6 +18,7 @@ use crate::diff::Change;
 use crate::envs::Environment;
 use crate::error::{KsError, Result};
 use crate::model::DefRef;
+use crate::remote::KelirVersion;
 use crate::workspace::App;
 
 pub const SCHEMA: &str = "kelir-studio/plan@1";
@@ -34,6 +35,29 @@ pub struct Header {
     pub kelir_version: String,
     pub account: String,
     pub workspace_digest: String,
+}
+
+impl Header {
+    /// For a plan made now, by `cli`, a version of this program.
+    pub fn now(
+        app: &App,
+        env: &Environment,
+        kelir: &KelirVersion,
+        account: String,
+        cli: &'static str,
+    ) -> Result<Header> {
+        Ok(Header {
+            created_at: now(),
+            cli,
+            plugin_id: app.plugin_id()?.to_string(),
+            version: app.version().map(str::to_string),
+            commit: commit(&app.root),
+            env: env.clone(),
+            kelir_version: kelir.version.to_string(),
+            account,
+            workspace_digest: workspace_digest(app)?,
+        })
+    }
 }
 
 pub fn now() -> String {

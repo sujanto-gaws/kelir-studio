@@ -893,7 +893,17 @@ fn new(cli: &Cli, r: &DefRef, from: Option<&str>) -> Result<u8> {
 
 /// `kelir studio` (FR-UI-001): serves until Ctrl-C.
 async fn studio(cli: &Cli, port: Option<u16>, no_open: bool) -> Result<u8> {
-    let server = studio_server::bind(&app_root(cli)?, port).await?;
+    let root = app_root(cli)?;
+    if let Some(name) = &cli.env {
+        // Named, so a name that is not there is told now and not by a page.
+        envs::load(&root.canonicalize().unwrap_or(root.clone()), name)?;
+    }
+    let options = studio_server::Options {
+        port,
+        env: cli.env.clone(),
+        insecure: cli.insecure,
+    };
+    let server = studio_server::bind(&root, options).await?;
     let (url, root) = (server.url(), server.root().display().to_string());
     // Only for someone at a terminal, not for a script that reads the link.
     let at_terminal = std::io::stdout().is_terminal() && !no_input(cli);

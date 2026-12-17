@@ -5,6 +5,7 @@ import { api, ApiError, TAB } from '@/api'
 import { load } from '@/lib/checker'
 import type { Kind } from '@/types'
 import { useBuffers } from './buffers'
+import { useEnvs } from './envs'
 import { useWorkspace } from './workspace'
 
 interface FileEvent {
@@ -42,6 +43,7 @@ export const useConnection = defineStore('connection', () => {
   function listen(): void {
     const workspace = useWorkspace()
     const buffers = useBuffers()
+    const envs = useEnvs()
     source?.close()
     source = api.events()
 
@@ -52,6 +54,7 @@ export const useConnection = defineStore('connection', () => {
       buffers.restore()
       // The page is in use; now what it needs for editing.
       load()
+      if (workspace.app?.env && !envs.chosen) void envs.choose(workspace.app.env)
       await buffers.reconcileAll()
     })
     source.onerror = () => {

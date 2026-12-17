@@ -32,6 +32,9 @@ export interface AppInfo {
   gitBranch: string | null
   gitDirty: boolean | null
   cliVersion: string
+  envs: { name: string; baseUrl: string; tenant: string | null }[]
+  /** The one `kelir studio --env` named. */
+  env: string | null
   error?: KsError
   envsError?: KsError
 }
@@ -70,4 +73,43 @@ export interface Report {
   violations: Violation[]
   counts: { error: number; warning: number }
   deferred: string[]
+}
+
+/** Who the server is signed in as, on an environment. */
+export interface Who {
+  env: string
+  baseUrl: string
+  tenant: string | null
+  kelirVersion: string
+  username: string
+}
+
+/** A definition as an environment has it; `remote` is laid out as the file is. */
+export interface Remote {
+  remote: string | null
+  remoteLabel: string | null
+  notes: string[]
+}
+
+export interface Role {
+  roleCode: string
+  name: string
+}
+
+export interface Action {
+  seq: number
+  action: string
+  ref: Ref
+  detail: string
+  changes: { op: 'add' | 'remove' | 'replace' | 'move'; path: string; summary: string }[]
+}
+
+/** What the page shows of `plan@1`. */
+export interface Plan {
+  createdAt: string
+  target: { env: string; kelirVersion: string; account: string }
+  phases: { apply: Action[]; publish: Action[] }
+  noOp: Ref[]
+  blocked: { ref: Ref; code: string; reason: string; hint?: string }[]
+  warnings: string[]
 }

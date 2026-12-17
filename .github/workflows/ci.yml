@@ -105,6 +105,7 @@ jobs:
           cargo clippy --workspace --all-targets --features kelir-cli/ui --locked -- -D warnings
           cargo test --package studio-server --features ui --locked
           cargo build --package kelir-cli --features ui --locked
+          cargo build --package kelir-stub --locked
 
       - name: Browser tests
         working-directory: packages/studio-ui

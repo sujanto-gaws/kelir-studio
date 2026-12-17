@@ -39,6 +39,8 @@ pub struct State {
     pub access_tokens: HashSet<String>,
     /// Calls by route, `"POST /auth/refresh"` and so on.
     pub calls: HashMap<String, usize>,
+    /// Every request as it came, `GET /api/v1/auth/me`.
+    pub requests: Vec<String>,
     /// What `GET /auth/me` grants.
     pub permissions: Vec<String>,
     pub roles: Vec<String>,
@@ -232,6 +234,40 @@ impl State {
     }
 }
 
+/// The fixture as the signed-in account (`u-1`) published it, its document
+/// type on the latest form, and no draft.
+pub fn ours() -> State {
+    let mut s = State::fixture();
+    s.forms.retain(|f| f["status"] != "DRAFT");
+    for row in s.forms.iter_mut().chain(&mut s.workflows) {
+        row["publishedBy"] = json!("u-1");
+    }
+    s.document_types[0]["formId"] = json!("f-5");
+    s.permissions.extend(GRANTS.map(String::from));
+    s
+}
+
+/// Every grant the app's writes and the tenant checks need.
+pub const GRANTS: [&str; 17] = [
+    "rad:form:create",
+    "rad:form:update",
+    "rad:form:publish",
+    "rad:form:deprecate",
+    "workflow:definition:deprecate",
+    "workflow:definition:create",
+    "workflow:definition:update",
+    "workflow:definition:publish",
+    "document-type:create",
+    "document-type:update",
+    "rad:list:create",
+    "rad:list:update",
+    "rad:menu:create",
+    "rad:menu:update",
+    "identity:role:read",
+    "identity:user:read",
+    "organization:department:read",
+];
+
 pub type Shared = Arc<Mutex<State>>;
 
 /// A running stub. It stops when the test process ends.
@@ -257,7 +293,16 @@ impl Stub {
                     .expect("bind");
                 tx.send(listener.local_addr().expect("addr"))
                     .expect("send addr");
-                axum::serve(listener, router(shared)).await.expect("serve");
+                let record = {
+                    let shared = shared.clone();
+                    move |req: axum::extract::Request, next: axum::middleware::Next| {
+                        let line = format!("{} {}", req.method(), req.uri().path());
+                        shared.lock().unwrap().requests.push(line);
+                        next.run(req)
+                    }
+                };
+                let app = router(shared).layer(axum::middleware::from_fn(record));
+                axum::serve(listener, app).await.expect("serve");
             });
         });
         let addr = rx.recv().expect("the stub reports its address");

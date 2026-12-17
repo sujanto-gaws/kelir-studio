@@ -7,12 +7,15 @@ import CloseDialog from '@/components/CloseDialog.vue'
 import DeleteDialog from '@/components/DeleteDialog.vue'
 import EditorTabs from '@/components/EditorTabs.vue'
 import NewDialog from '@/components/NewDialog.vue'
+import PlanDialog from '@/components/PlanDialog.vue'
 import QuickOpen from '@/components/QuickOpen.vue'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Select } from '@/components/ui/select'
 import ValidationPanel from '@/components/ValidationPanel.vue'
 import { type Buffer, isDirty, useBuffers } from '@/stores/buffers'
 import { useConnection } from '@/stores/connection'
+import { useEnvs } from '@/stores/envs'
 import { useProblems } from '@/stores/problems'
 import { useWorkspace } from '@/stores/workspace'
 import { idOf, type Kind, type Ref, type Row } from '@/types'
@@ -21,6 +24,7 @@ const connection = useConnection()
 const workspace = useWorkspace()
 const buffers = useBuffers()
 const problems = useProblems()
+const envs = useEnvs()
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 const name = computed(() => workspace.app?.manifest?.name ?? workspace.app?.manifest?.id)
@@ -33,6 +37,11 @@ const isRemoving = ref(false)
 const closing = ref<Buffer | null>(null)
 const isClosing = ref(false)
 const isSearching = ref(false)
+const isPlanning = ref(false)
+
+const envOptions = computed(() =>
+  (workspace.app?.envs ?? []).map((e) => ({ value: e.name, label: e.name })),
+)
 
 async function open(r: Ref, pointer?: string): Promise<void> {
   problem.value = ''
@@ -116,7 +125,31 @@ onBeforeUnmount(() => {
       <span v-if="workspace.app?.gitBranch" class="text-muted-foreground">
         {{ workspace.app.gitBranch }}{{ workspace.app.gitDirty ? ', uncommitted changes' : '' }}
       </span>
-      <Button class="ml-auto" size="sm" variant="outline" @click="isSearching = true">
+      <template v-if="envOptions.length">
+        <span class="ml-auto text-muted-foreground">
+          <template v-if="envs.who">
+            {{ envs.who.username }}, Kelir {{ envs.who.kelirVersion }}, read only
+          </template>
+          <template v-else-if="envs.busy">Signing in…</template>
+        </span>
+        <Select
+          class="h-8 w-40 py-1"
+          aria-label="Environment to compare with"
+          placeholder="No environment"
+          :options="envOptions"
+          :model-value="envs.chosen"
+          @update:model-value="envs.choose($event ?? '')"
+        />
+        <Button v-if="envs.name" size="sm" variant="outline" @click="isPlanning = true">
+          Plan
+        </Button>
+      </template>
+      <Button
+        :class="envOptions.length ? '' : 'ml-auto'"
+        size="sm"
+        variant="outline"
+        @click="isSearching = true"
+      >
         Open… <kbd class="ml-2 text-xs text-muted-foreground">Ctrl P</kbd>
       </Button>
       <Button
@@ -143,6 +176,10 @@ onBeforeUnmount(() => {
       class="rounded-none border-x-0 border-t-0"
     >
       <strong>The app does not load.</strong> {{ workspace.app.error.message }}
+    </Alert>
+    <Alert v-if="envs.error" variant="destructive" class="rounded-none border-x-0 border-t-0">
+      <strong>{{ envs.chosen }} cannot be read.</strong> {{ envs.error.message }}
+      <span v-if="envs.error.hint"> ({{ envs.error.hint }})</span>
     </Alert>
     <Alert v-if="problem" variant="destructive" class="rounded-none border-x-0 border-t-0">
       {{ problem }}
@@ -176,6 +213,7 @@ onBeforeUnmount(() => {
     <NewDialog v-model:open="isAdding" v-bind="adding" />
     <DeleteDialog v-if="removing" v-model:open="isRemoving" :row="removing" />
     <CloseDialog v-if="closing" v-model:open="isClosing" :buffer="closing" />
+    <PlanDialog v-if="envs.name" v-model:open="isPlanning" :env="envs.name" />
     <QuickOpen v-model:open="isSearching" @open="open" />
   </div>
 </template>

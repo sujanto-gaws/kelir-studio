@@ -9,6 +9,7 @@ mod api;
 mod feed;
 mod files;
 mod guard;
+mod remote;
 mod ui;
 
 use std::future::Future;
@@ -29,6 +30,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::feed::Feed;
+use crate::remote::Targets;
 
 /// S7: twice Kelir's own limit on a definition.
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
@@ -40,6 +42,10 @@ pub(crate) struct Studio {
     code: Code,
     port: u16,
     feed: Feed,
+    /// The environment to start with, if one was named.
+    env: Option<String>,
+    insecure: bool,
+    targets: Targets,
 }
 
 /// A code that can be exchanged for the token once, soon after it was made.
@@ -81,8 +87,23 @@ pub struct Server {
 /// Whether this build has the studio's pages.
 pub const HAS_UI: bool = ui::INCLUDED;
 
-/// S1: binds loopback and nothing else. `None` takes a free port.
-pub async fn bind(root: &Path, port: Option<u16>) -> Result<Server> {
+/// How to serve an app.
+#[derive(Default)]
+pub struct Options {
+    /// `None` takes a free port.
+    pub port: Option<u16>,
+    pub env: Option<String>,
+    /// `--insecure`: applies to a Kelir on this machine only.
+    pub insecure: bool,
+}
+
+/// S1: binds loopback and nothing else.
+pub async fn bind(root: &Path, options: Options) -> Result<Server> {
+    let Options {
+        port,
+        env,
+        insecure,
+    } = options;
     let root = root
         .canonicalize()
         .map_err(|e| KsError::new("KS-WSP-001", format!("{}: {e}", root.display())))?;
@@ -107,6 +128,9 @@ pub async fn bind(root: &Path, port: Option<u16>) -> Result<Server> {
             code: Code::default(),
             port,
             feed: Feed::new(token()?, stopped),
+            env,
+            insecure,
+            targets: Targets::default(),
         }),
         stop,
         v4,

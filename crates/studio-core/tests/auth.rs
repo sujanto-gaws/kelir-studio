@@ -276,3 +276,27 @@ async fn logout_succeeds_when_kelir_is_unreachable() {
     assert!(outcome.warning.is_some());
     assert!(store.load(&account).unwrap().is_none());
 }
+
+/// The studio's server holds only such a client (Studio UI S9).
+#[tokio::test]
+async fn a_read_only_client_sends_no_write() {
+    let stub = Stub::start(State::fixture());
+    let mut client = Client::new(&env(&stub), false).unwrap();
+    client.set_bearer(Secret::new(kelir_stub::TEST_TOKEN));
+    let client = client.read_only();
+    let body = json!({});
+    for refused in [
+        client.write("/rad/forms", &body, false).await.err(),
+        client.write("/rad/forms/f-5", &body, true).await.err(),
+        client.dry_run("/rad/forms", &body, false).await.err(),
+        client.post("/auth/logout", &body, true).await.err(),
+        client
+            .delete("/document-types/t-1/numbering-rule")
+            .await
+            .err(),
+    ] {
+        assert_eq!(refused.unwrap().code, "KS-SRV-710");
+    }
+    assert!(stub.state.lock().unwrap().requests.is_empty());
+    client.get("/auth/me").await.unwrap();
+}

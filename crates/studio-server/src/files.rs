@@ -37,7 +37,8 @@ fn confined(studio: &Studio, r: &DefRef) -> Answer<std::path::PathBuf> {
 /// A definition file: its bytes' digest, and its content or why it has none.
 struct Read {
     digest: String,
-    body: Result<Value, (String, KsError)>,
+    text: String,
+    body: Result<Value, KsError>,
 }
 
 /// `None` when there is no such file.
@@ -54,10 +55,8 @@ fn read(studio: &Studio, r: &DefRef) -> Answer<Option<Read>> {
     };
     Ok(Some(Read {
         digest: canonical::digest(&bytes),
-        body: object(&bytes).map_err(|why| {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            (text, KsError::new("KS-WSP-010", why).with_file(r.path()))
-        }),
+        body: object(&bytes).map_err(|why| KsError::new("KS-WSP-010", why).with_file(r.path())),
+        text: String::from_utf8_lossy(&bytes).into_owned(),
     }))
 }
 
@@ -69,8 +68,8 @@ pub fn object(bytes: &[u8]) -> Result<Value, String> {
     }
 }
 
-/// `GET /definitions/{kind}/{key}`. A file that is not JSON comes as `text`,
-/// so it can be shown and mended.
+/// `GET /definitions/{kind}/{key}`. `text` is the file as it is: a browser
+/// cannot hold every number `body` may, and a file that is not JSON has none.
 pub fn definition(studio: &Studio, r: &DefRef) -> Answer<Value> {
     let Some(read) = read(studio, r)? else {
         return Err(refusal(
@@ -79,14 +78,10 @@ pub fn definition(studio: &Studio, r: &DefRef) -> Answer<Value> {
         ));
     };
     let mut out = json!({ "kind": r.kind.name(), "key": spelled(r, read.body.as_ref().ok()).key, "path": r.path(),
-                          "digest": read.digest });
+                          "digest": read.digest, "text": read.text, "body": null });
     match read.body {
         Ok(body) => out["body"] = body,
-        Err((text, e)) => {
-            out["body"] = Value::Null;
-            out["text"] = json!(text);
-            out["error"] = e.to_json();
-        }
+        Err(e) => out["error"] = e.to_json(),
     }
     Ok(out)
 }
@@ -100,10 +95,9 @@ pub fn spelled(r: &DefRef, body: Option<&Value>) -> DefRef {
 }
 
 fn conflict(why: String, r: &DefRef, current: Option<&Read>) -> Refusal {
-    let current = current.map(|read| match &read.body {
-        Ok(body) => json!({ "digest": read.digest, "body": body }),
-        Err((text, _)) => json!({ "digest": read.digest, "body": null, "text": text }),
-    });
+    let current = current.map(
+        |read| json!({ "digest": read.digest, "text": read.text, "body": read.body.as_ref().ok() }),
+    );
     let e = KsError::new("KS-SRV-709", why).with_file(r.path());
     Refusal(StatusCode::CONFLICT, e, Some(json!(current)))
 }
@@ -122,7 +116,7 @@ fn unchanged(studio: &Studio, r: &DefRef, base: Option<&str>) -> Answer<Option<R
 }
 
 /// `PUT /definitions/{kind}/{key}`. What is wrong with the definition is told
-/// and does not stop the save (FR-UI-008). Returns the new digest.
+/// and does not stop the save (FR-UI-008). Returns the file's new text.
 pub fn save(
     studio: &Studio,
     r: &DefRef,
@@ -139,7 +133,8 @@ pub fn save(
     };
     workspace::write_definition(&studio.root, r, &body, false)?;
     feed::look(studio, &mut seen, Origin::Studio(tab));
-    Ok(canonical::digest(&canonical::to_bytes(Some(r.kind), &body)))
+    let bytes = canonical::to_bytes(Some(r.kind), &body);
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// `POST /definitions`.
@@ -269,7 +264,7 @@ fn row(studio: &Studio, r: &DefRef, changes: Option<&BTreeMap<String, Change>>) 
                     out["title"] = body[title_field(r.kind)].clone();
                     None
                 }
-                Err((_, e)) => Some(e),
+                Err(e) => Some(e),
             }
         }
         Ok(None) => Some(

@@ -229,6 +229,9 @@ enum Command {
         /// Listen on this port, not a free one
         #[arg(long)]
         port: Option<u16>,
+        /// Print the link and open no browser
+        #[arg(long)]
+        no_open: bool,
     },
     /// Make staged drafts, lists, document types and menus live
     Publish {
@@ -442,7 +445,7 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::New { kind, key, from } => {
             new(&cli, &DefRef::new(*kind, key.clone()), from.as_deref())
         }
-        Command::Studio { port } => studio(&cli, *port).await,
+        Command::Studio { port, no_open } => studio(&cli, *port, *no_open).await,
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
         Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),
     }
@@ -889,14 +892,26 @@ fn new(cli: &Cli, r: &DefRef, from: Option<&str>) -> Result<u8> {
 }
 
 /// `kelir studio` (FR-UI-001): serves until Ctrl-C.
-async fn studio(cli: &Cli, port: Option<u16>) -> Result<u8> {
+async fn studio(cli: &Cli, port: Option<u16>, no_open: bool) -> Result<u8> {
     let server = studio_server::bind(&app_root(cli)?, port).await?;
     let (url, root) = (server.url(), server.root().display().to_string());
+    // Only for someone at a terminal, not for a script that reads the link.
+    let at_terminal = std::io::stdout().is_terminal() && !no_input(cli);
+    let opened = match server.browser_url()? {
+        Some(url) if !no_open && cli.format == Format::Text && at_terminal => browse(&url),
+        _ => false,
+    };
+    let state = match (studio_server::HAS_UI, opened) {
+        (true, true) => "Opened in your browser.",
+        (true, false) => "Open the link in a browser.",
+        (false, _) => {
+            "This build does not include the studio's pages: only the local API is served."
+        }
+    };
     say(
         cli,
         &format!(
-            "Kelir Studio\n  {url}\n  workspace  {root}\n\
-             This build has no pages yet: only the local API is served.\n\
+            "Kelir Studio\n  {url}\n  workspace  {root}\n{state}\n\
              Keep the link to yourself: it opens this app's files. Press Ctrl-C to stop."
         ),
         || json!({ "schema": "kelir-studio/studio@1", "url": url, "root": root }),
@@ -907,6 +922,27 @@ async fn studio(cli: &Cli, port: Option<u16>) -> Result<u8> {
         })
         .await?;
     Ok(0)
+}
+
+/// Starts the default browser; `false` when there is none to start.
+fn browse(url: &str) -> bool {
+    use std::process::{Command, Stdio};
+
+    let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else {
+        ("xdg-open", &[])
+    };
+    Command::new(program)
+        .args(args)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 /// `kelir validate` (FR-VAL-001..006): offline, no credentials.

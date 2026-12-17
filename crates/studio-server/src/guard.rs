@@ -20,6 +20,7 @@ use crate::api::{self, Refusal};
 
 pub const API: &str = "/_studio/api/v1";
 const EVENTS: &str = "/_studio/api/v1/events";
+const SESSION: &str = "/_studio/api/v1/session";
 
 const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
@@ -35,10 +36,12 @@ pub async fn check(State(studio): State<Arc<Studio>>, request: Request, next: Ne
         (header::CONTENT_SECURITY_POLICY, CSP),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
-        (header::CACHE_CONTROL, "no-store"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
 }
 
@@ -81,7 +84,9 @@ fn refuse(studio: &Studio, request: &Request) -> Option<Refusal> {
     } else {
         only(headers, header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer "))
     };
-    if !given.is_some_and(|t| t.as_bytes().ct_eq(studio.token.as_bytes()).into()) {
+    // That one is where a page gets the token, for a code of its own.
+    if path != SESSION && !given.is_some_and(|t| t.as_bytes().ct_eq(studio.token.as_bytes()).into())
+    {
         return refusal(
             StatusCode::UNAUTHORIZED,
             "KS-SRV-705",

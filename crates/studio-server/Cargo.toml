@@ -5,11 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# The studio's pages in the binary; needs packages/studio-ui built first.
+ui = ["dep:rust-embed"]
+
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.23.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
+rust-embed = { version = "8", features = ["debug-embed"], optional = true }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 studio-core = { version = "0.0.0", path = "../studio-core" }
 subtle = "2.6.1"

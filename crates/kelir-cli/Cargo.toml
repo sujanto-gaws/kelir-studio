@@ -9,6 +9,10 @@ publish.workspace = true
 name = "kelir"
 path = "src/main.rs"
 
+[features]
+# `kelir studio` with its pages; needs packages/studio-ui built first.
+ui = ["studio-server/ui"]
+
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7.5.5"

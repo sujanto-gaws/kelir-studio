@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use studio_core::auth::{AuthSource, Sessions};
 use studio_core::backup::{self, BackupOptions, FolderOutcome};
+use studio_core::edit;
 use studio_core::envs::{self, Environment};
 use studio_core::exec::Phase;
 use studio_core::index::RemoteIndex;
@@ -140,6 +141,18 @@ enum Command {
         /// Print what would change and write nothing
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Add a definition to the app: a minimal valid one, or a copy of another
+    ///
+    /// Example: kelir new workflow leave_approval --from workflow/pr_approval
+    New {
+        /// form, workflow, document-type, list or menu
+        #[arg(value_parser = kind)]
+        kind: Kind,
+        key: String,
+        /// Copy this definition, as <kind>/<key>
+        #[arg(long, value_name = "KIND/KEY")]
+        from: Option<String>,
     },
     /// Check the app offline: layout, manifest, KARF properties and references
     Validate {
@@ -425,6 +438,9 @@ async fn run(cli: Cli) -> Result<u8> {
                 max_plan_age: *max_plan_age,
             };
             apply::command(&cli, &args).await
+        }
+        Command::New { kind, key, from } => {
+            new(&cli, &DefRef::new(*kind, key.clone()), from.as_deref())
         }
         Command::Studio { port } => studio(&cli, *port).await,
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
@@ -854,6 +870,22 @@ fn relative_paths(root: &Path, paths: &[PathBuf]) -> Result<Option<BTreeSet<Stri
         out.insert(rel.join("/"));
     }
     Ok(Some(out))
+}
+
+/// `kelir new` (FR-WSP-006).
+fn new(cli: &Cli, r: &DefRef, from: Option<&str>) -> Result<u8> {
+    let mut app = require_app(cli)?;
+    let from = match from {
+        Some(from) => parse_refs(&[from.to_string()])?.pop(),
+        None => None,
+    };
+    edit::create(&mut app, r, from.as_ref())?;
+    say(
+        cli,
+        &format!("created {} (added to plugin.json)", r.path()),
+        || json!({ "schema": "kelir-studio/new@1", "kind": r.kind.name(), "key": r.key, "path": r.path() }),
+    );
+    Ok(0)
 }
 
 /// `kelir studio` (FR-UI-001): serves until Ctrl-C.

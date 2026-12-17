@@ -7,6 +7,7 @@ pub mod auth;
 pub mod backup;
 pub mod canonical;
 pub mod diff;
+pub mod edit;
 pub mod envs;
 pub mod error;
 pub mod exec;

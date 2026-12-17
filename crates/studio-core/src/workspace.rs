@@ -80,6 +80,15 @@ impl App {
         Value::Object(self.manifest.clone())
     }
 
+    /// Replaces everything but `definitions`, which follows the files (R-7).
+    pub fn set_manifest(&mut self, mut manifest: Map<String, Value>) {
+        match self.manifest.remove("definitions") {
+            Some(own) => manifest.insert("definitions".into(), own),
+            None => manifest.remove("definitions"),
+        };
+        self.manifest = manifest;
+    }
+
     pub fn plugin_id(&self) -> Result<&str> {
         self.manifest
             .get("pluginId")
@@ -252,8 +261,7 @@ impl App {
         body: &Value,
         dry_run: bool,
     ) -> Result<WriteOutcome> {
-        let bytes = canonical::to_bytes(Some(r.kind), body);
-        write_if_changed(&self.definition_path(r), &bytes, dry_run)
+        write_definition(&self.root, r, body, dry_run)
     }
 
     /// Writes local, uncommitted tool data under `.kelir/` (KARF R-5).
@@ -273,6 +281,17 @@ impl App {
         }
         Ok(true)
     }
+}
+
+/// [`App::write_definition`] for an app whose manifest does not load.
+pub fn write_definition(
+    root: &Path,
+    r: &DefRef,
+    body: &Value,
+    dry_run: bool,
+) -> Result<WriteOutcome> {
+    let bytes = canonical::to_bytes(Some(r.kind), body);
+    write_if_changed(&root.join(r.path()), &bytes, dry_run)
 }
 
 fn malformed(pointer: &str, why: &str) -> KsError {

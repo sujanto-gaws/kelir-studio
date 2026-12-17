@@ -70,3 +70,30 @@ fn it_prints_a_link_serves_the_app_and_never_calls_kelir() {
     }
     assert!(w.stub.state.lock().unwrap().calls.is_empty());
 }
+
+#[test]
+fn new_adds_a_valid_definition_and_lists_it() {
+    let w = World::new(State::fixture());
+    let out = w.run(&["new", "workflow", "leave_approval"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "created workflows/leave_approval.json (added to plugin.json)\n"
+    );
+    let out = w.run(&[
+        "new",
+        "workflow",
+        "other",
+        "--from",
+        "workflow/leave_approval",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(w.run(&["validate", "--strict"]).status.success());
+    assert_eq!(
+        w.json_file("plugin.json")["definitions"]["workflows"],
+        serde_json::json!(["leave_approval", "other"])
+    );
+    let out = w.run(&["new", "workflow", "other"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("KS-USAGE-013"));
+}

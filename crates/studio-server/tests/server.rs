@@ -2,10 +2,11 @@
 //! write (Studio UI §3; ADR-0002 §5).
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use studio_core::workspace::{self, InitOptions};
@@ -138,8 +139,48 @@ impl World {
     }
 
     fn post(&self, path: &str, body: &str) -> Answer {
+        self.send("POST", path, body)
+    }
+
+    fn put(&self, path: &str, body: Value) -> Answer {
+        self.send("PUT", path, &body.to_string())
+    }
+
+    fn delete(&self, path: &str, body: Value) -> Answer {
+        self.send("DELETE", path, &body.to_string())
+    }
+
+    fn file(&self, path: &str) -> String {
+        fs::read_to_string(self.root().join(path)).unwrap()
+    }
+
+    /// A definition as a page has it: its body and digest.
+    fn open(&self, path: &str) -> (Value, Value) {
+        let d = self.get(&format!("/definitions/{path}")).json();
+        (d["body"].clone(), d["digest"].clone())
+    }
+
+    fn listen(&self) -> Events {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let (host, token) = (self.host(), &self.token);
+        write!(
+            stream,
+            "GET {API}/events?token={token} HTTP/1.1\r\n{host}\r\n\r\n"
+        )
+        .unwrap();
+        let mut events = Events(BufReader::new(stream));
+        let hello = events.next().expect("hello");
+        assert_eq!(hello.0, "hello");
+        assert!(hello.1["serverId"].is_string());
+        events
+    }
+
+    fn send(&self, method: &str, path: &str, body: &str) -> Answer {
         self.raw(
-            &format!("POST {API}{path}"),
+            &format!("{method} {API}{path}"),
             &[
                 &self.host(),
                 &self.bearer(),
@@ -147,6 +188,26 @@ impl World {
             ],
             body,
         )
+    }
+}
+
+struct Events(BufReader<TcpStream>);
+
+impl Events {
+    /// The next event, or `None` when the server ended the stream.
+    fn next(&mut self) -> Option<(String, Value)> {
+        let mut name = None;
+        loop {
+            let mut line = String::new();
+            if self.0.read_line(&mut line).expect("an event in time") == 0 {
+                return None;
+            }
+            if let Some(n) = line.strip_prefix("event: ") {
+                name = Some(n.trim().to_string());
+            } else if let Some(data) = line.strip_prefix("data: ") {
+                return Some((name?, serde_json::from_str(data).unwrap()));
+            }
+        }
     }
 }
 
@@ -487,4 +548,350 @@ fn it_shows_what_git_says_of_an_app_below_the_repositorys_root() {
     git(repo, &["add", "."]);
     assert_eq!(status(1), "added");
     assert_eq!(w.get("/app").json()["gitDirty"], true);
+}
+
+#[test]
+fn a_save_is_canonical_keeps_the_files_order_and_tells_what_is_wrong() {
+    let w = World::new();
+    let (mut body, digest) = w.open("form/leave");
+    let before = w.file("forms/leave.json");
+    // As a page may send it: members in another order, one label changed.
+    let component = body["definition"]["components"][0].clone();
+    body["definition"]["components"][0] = json!({
+        "validation": component["validation"], "label": "Reason", "key": "a",
+        "type": "textfield", "role": "data", "id": "a"
+    });
+    let a = w.put(
+        "/definitions/form/leave",
+        json!({ "body": body, "baseDigest": digest }),
+    );
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(a.json()["validation"]["ok"], true);
+    assert_eq!(
+        w.file("forms/leave.json"),
+        before.replace("\"label\": \"A\"", "\"label\": \"Reason\""),
+        "one line changed"
+    );
+    let (_, now) = w.open("form/leave");
+    assert_eq!(a.json()["digest"], now, "the next save starts from this");
+
+    // FR-UI-008: a definition with an error is saved, and the error told.
+    body["definition"]["formId"] = json!("other");
+    let a = w.put(
+        "/definitions/form/leave",
+        json!({ "body": body, "baseDigest": now }),
+    );
+    assert_eq!(a.status, 200);
+    assert_eq!(
+        a.json()["validation"]["violations"][0]["code"],
+        "KS-VAL-101"
+    );
+    assert!(w.file("forms/leave.json").contains("\"other\""));
+}
+
+#[test]
+fn a_save_over_someone_elses_change_is_refused() {
+    let w = World::new();
+    let (body, digest) = w.open("form/leave");
+    let theirs = form("Theirs");
+    fs::write(w.root().join("forms/leave.json"), &theirs).unwrap();
+
+    let save = json!({ "body": body, "baseDigest": digest });
+    let a = w.put("/definitions/form/leave", save.clone());
+    a.refused(409, "KS-SRV-709");
+    assert_eq!(a.json()["current"]["body"]["title"], "Theirs");
+    assert_eq!(w.file("forms/leave.json"), theirs, "nothing written");
+    w.delete("/definitions/form/leave", json!({ "baseDigest": digest }))
+        .refused(409, "KS-SRV-709");
+
+    // Having seen it, the page may overwrite it.
+    let seen = a.json()["current"]["digest"].clone();
+    let save = json!({ "body": body, "baseDigest": seen });
+    assert_eq!(w.put("/definitions/form/leave", save).status, 200);
+
+    fs::remove_file(w.root().join("forms/leave.json")).unwrap();
+    let save = json!({ "body": body, "baseDigest": digest });
+    let a = w.put("/definitions/form/leave", save);
+    a.refused(409, "KS-SRV-709");
+    assert_eq!(a.json()["current"], Value::Null);
+    assert!(!w.root().join("forms/leave.json").exists());
+
+    for request in [
+        json!({ "body": body }),
+        json!({ "baseDigest": digest }),
+        json!({ "body": [], "baseDigest": digest }),
+    ] {
+        w.put("/definitions/form/leave", request)
+            .refused(400, "KS-SRV-708");
+    }
+    w.delete("/definitions/form/leave", json!({}))
+        .refused(400, "KS-SRV-708");
+}
+
+#[test]
+fn of_saves_made_at_once_from_the_same_version_one_wins() {
+    let w = World::new();
+    let (body, digest) = w.open("form/leave");
+    let saves: Vec<(u16, Value)> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..8)
+            .map(|i| {
+                let mut body = body.clone();
+                body["title"] = json!(format!("Tab {i}"));
+                let (w, digest) = (&w, &digest);
+                s.spawn(move || {
+                    let request = json!({ "body": body, "baseDigest": digest });
+                    let a = w.put("/definitions/form/leave", request);
+                    (a.status, body["title"].clone())
+                })
+            })
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let won: Vec<_> = saves.iter().filter(|(status, _)| *status == 200).collect();
+    assert_eq!(won.len(), 1, "{saves:?}");
+    assert_eq!(w.open("form/leave").0["title"], won[0].1);
+}
+
+#[test]
+fn it_creates_copies_and_deletes_with_the_manifest_in_step() {
+    let w = World::new();
+    let a = w.post("/definitions", r#"{"kind":"workflow","key":"approval"}"#);
+    assert_eq!(a.status, 201, "{}", a.body);
+    assert_eq!(a.json()["path"], "workflows/approval.json");
+    let copy = r#"{"kind":"form","key":"holiday","from":{"kind":"form","key":"leave"}}"#;
+    assert_eq!(
+        w.post("/definitions", copy).json()["body"]["definition"]["formId"],
+        "holiday"
+    );
+    let listed = w.get("/app").json()["manifest"]["definitions"].clone();
+    assert_eq!(
+        listed,
+        json!({ "forms": ["holiday", "leave"], "workflows": ["approval"] })
+    );
+    assert_eq!(w.post("/validate", "").json()["violations"], json!([]));
+
+    w.post("/definitions", copy).refused(409, "KS-USAGE-013");
+    w.post(
+        "/definitions",
+        r#"{"kind":"form","key":"x","from":{"kind":"form","key":"none"}}"#,
+    )
+    .refused(404, "KS-USAGE-014");
+
+    let (_, digest) = w.open("form/leave");
+    let a = w.delete("/definitions/form/leave", json!({ "baseDigest": digest }));
+    assert_eq!((a.status, a.body.as_str()), (204, ""));
+    assert!(!w.root().join("forms/leave.json").exists());
+    // One whose file is already gone can still be taken off the manifest.
+    fs::remove_file(w.root().join("forms/holiday.json")).unwrap();
+    let a = w.delete("/definitions/form/holiday", json!({ "baseDigest": null }));
+    assert_eq!(a.status, 204);
+    assert_eq!(
+        w.get("/app").json()["manifest"]["definitions"],
+        json!({ "workflows": ["approval"] })
+    );
+}
+
+#[test]
+fn the_manifest_is_saved_but_for_its_definitions() {
+    let w = World::new();
+    let app = w.get("/app").json();
+    let mut manifest = app["manifest"].clone();
+    manifest["version"] = json!("0.2.0");
+    manifest["definitions"] = json!({ "forms": ["leave", "ghost"] });
+    let save = json!({ "body": manifest, "baseDigest": app["manifestDigest"] });
+    let a = w.put("/manifest", save.clone());
+    assert_eq!(a.status, 200, "{}", a.body);
+    let now = w.get("/app").json();
+    assert_eq!(now["manifestDigest"], a.json()["digest"]);
+    assert_eq!(now["manifest"]["version"], "0.2.0");
+    assert_eq!(
+        now["manifest"]["definitions"],
+        json!({ "forms": ["leave"] })
+    );
+    let a = w.put("/manifest", save);
+    a.refused(409, "KS-SRV-709");
+    assert_eq!(a.json()["current"]["body"]["version"], "0.2.0");
+}
+
+#[test]
+fn s4_s5_writes_and_the_feed_are_guarded_too() {
+    let w = World::new();
+    let before = w.file("forms/leave.json");
+    let (host, bearer) = (w.host(), w.bearer());
+    let json = "Content-Type: application/json";
+    for (method, path) in [
+        ("PUT", "/definitions/form/leave"),
+        ("DELETE", "/definitions/form/leave"),
+        ("POST", "/definitions"),
+        ("PUT", "/manifest"),
+    ] {
+        let line = format!("{method} {API}{path}");
+        w.raw(&line, &[&host, json], "{}")
+            .refused(401, "KS-SRV-705");
+        w.raw(&line, &[&host, &bearer], "{}")
+            .refused(415, "KS-SRV-706");
+        let evil = "Origin: http://evil.example";
+        w.raw(&line, &[&host, &bearer, json, evil], "{}")
+            .refused(403, "KS-SRV-704");
+    }
+    assert_eq!(w.file("forms/leave.json"), before);
+
+    // The feed takes the token in its address, and only there.
+    let line = format!("GET {API}/events");
+    w.raw(&line, &[&host, &bearer], "")
+        .refused(401, "KS-SRV-705");
+    for query in [
+        "token=".to_string(),
+        format!("token={}x", w.token),
+        format!("x=1&token={}", w.token),
+    ] {
+        w.raw(&format!("{line}?{query}"), &[&host], "")
+            .refused(401, "KS-SRV-705");
+    }
+}
+
+#[test]
+fn s6_nothing_outside_the_app_is_written() {
+    let w = World::new();
+    let secret = w.app.path().join("secret.json");
+    let before = fs::read_to_string(&secret).unwrap();
+    let digest = studio_core::canonical::digest(before.as_bytes());
+    let up = "/definitions/form/..%2F..%2Fsecret";
+    let save = json!({ "body": {}, "baseDigest": digest });
+    w.put(up, save.clone()).refused(403, "KS-SRV-701");
+    w.delete(up, json!({ "baseDigest": digest }))
+        .refused(403, "KS-SRV-701");
+    for body in [
+        r#"{"kind":"form","key":"../../new"}"#,
+        r#"{"kind":"form","key":"x","from":{"kind":"form","key":"../../secret"}}"#,
+    ] {
+        w.post("/definitions", body).refused(403, "KS-SRV-701");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&secret, w.root().join("forms/secret.json")).unwrap();
+        w.put("/definitions/form/secret", save)
+            .refused(403, "KS-SRV-701");
+        // A folder that is a link, and a link that leads nowhere yet.
+        fs::create_dir(w.app.path().join("other")).unwrap();
+        fs::remove_dir(w.root().join("lists")).unwrap();
+        symlink(w.app.path().join("other"), w.root().join("lists")).unwrap();
+        symlink(
+            w.app.path().join("later.json"),
+            w.root().join("menus/m.json"),
+        )
+        .unwrap();
+        for (kind, key) in [("list", "x"), ("menu", "m")] {
+            let body = json!({ "kind": kind, "key": key }).to_string();
+            w.post("/definitions", &body).refused(403, "KS-SRV-701");
+        }
+        assert_eq!(fs::read_dir(w.app.path().join("other")).unwrap().count(), 0);
+        // The manifest itself.
+        let outside = w.app.path().join("plugin.json");
+        fs::rename(w.root().join("plugin.json"), &outside).unwrap();
+        symlink(&outside, w.root().join("plugin.json")).unwrap();
+        w.post("/definitions", r#"{"kind":"form","key":"new"}"#)
+            .refused(422, "KS-SRV-701");
+        assert_eq!(w.get("/app").json()["manifest"], Value::Null);
+    }
+    assert_eq!(fs::read_to_string(&secret).unwrap(), before);
+    assert!(!w.app.path().join("new.json").exists());
+}
+
+#[test]
+fn the_feed_tells_outside_changes_from_the_studios_own() {
+    let w = World::new();
+    let repo = w.app.path();
+    git(repo, &["init", "-q", "-b", "work"]);
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-qm", "x"]);
+    let (body, digest) = w.open("form/leave");
+    let mut one = w.listen();
+    let mut two = w.listen();
+
+    let mut edited = body.clone();
+    edited["title"] = json!("Mine");
+    let save = json!({ "body": edited, "baseDigest": digest, "tab": "t1" });
+    let saved = w.put("/definitions/form/leave", save).json();
+    for events in [&mut one, &mut two] {
+        assert_eq!(
+            events.next().unwrap(),
+            (
+                "file-changed".into(),
+                json!({ "kind": "form", "key": "leave", "digest": saved["digest"],
+                        "origin": "studio", "writer": "t1" })
+            )
+        );
+    }
+
+    fs::write(w.root().join("forms/leave.json"), form("Outside")).unwrap();
+    let (name, data) = one.next().unwrap();
+    assert_eq!(name, "file-changed");
+    assert_eq!(data["origin"], "external");
+    assert_eq!(data.get("writer"), None);
+    assert_eq!(data["digest"], w.open("form/leave").1);
+
+    fs::write(
+        w.root().join("document-types/pr.json"),
+        r#"{"typeCode":"PR"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        one.next().unwrap(),
+        (
+            "file-added".into(),
+            json!({ "kind": "document-type", "key": "PR" })
+        )
+    );
+    // An outside change that a save comes upon is not taken for the saving
+    // tab's, which would ignore it.
+    let (body, digest) = w.open("form/leave");
+    fs::write(
+        w.root().join("document-types/pr.json"),
+        r#"{"typeCode":"PR","name":"Theirs"}"#,
+    )
+    .unwrap();
+    let save = json!({ "body": body, "baseDigest": digest, "tab": "t1" });
+    assert_eq!(w.put("/definitions/form/leave", save).status, 200);
+    let told = [one.next().unwrap().1, one.next().unwrap().1];
+    let who = |key: &str| &told.iter().find(|d| d["key"] == key).unwrap()["origin"];
+    assert_eq!(
+        (who("PR"), who("leave")),
+        (&json!("external"), &json!("studio"))
+    );
+
+    fs::write(w.root().join("document-types/pr.json"), "{").unwrap();
+    let (name, data) = one.next().unwrap();
+    assert_eq!(
+        (name.as_str(), &data["key"]),
+        ("file-changed", &json!("PR"))
+    );
+    let (name, data) = one.next().unwrap();
+    assert_eq!(name, "invalid-file");
+    assert_eq!(data["path"], "document-types/pr.json");
+    fs::remove_file(w.root().join("document-types/pr.json")).unwrap();
+    assert_eq!(
+        one.next().unwrap(),
+        (
+            "file-removed".into(),
+            json!({ "kind": "document-type", "key": "PR" })
+        )
+    );
+
+    let new = r#"{"kind":"list","key":"mine"}"#;
+    assert_eq!(w.post("/definitions", new).status, 201);
+    let mut names = [one.next().unwrap().0, one.next().unwrap().0];
+    names.sort();
+    assert_eq!(names, ["file-added", "manifest-changed"]);
+
+    git(repo, &["checkout", "-qb", "other"]);
+    let (name, data) = one.next().unwrap();
+    assert_eq!(name, "git-changed");
+    assert_eq!(data, json!({ "branch": "other", "dirty": true }));
+
+    // A page still listening does not keep the server from stopping.
+    drop(w);
+    assert_eq!(one.next(), None);
 }

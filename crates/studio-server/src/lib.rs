@@ -1,10 +1,12 @@
 //! The local server of `kelir studio` (Studio UI §2–§4): the app's files over a
 //! JSON API for a browser on this machine, and nothing else.
 //!
-//! It holds no Kelir client, so it cannot read or change a tenant (S9, S10).
+//! The app's files are all it writes, and only when the page says what it read
+//! there before. It holds no Kelir client, so it cannot read or change a tenant (S9, S10).
 //! Every request passes [`guard`] before a route sees it.
 
 mod api;
+mod feed;
 mod files;
 mod guard;
 
@@ -24,6 +26,8 @@ use studio_core::{KsError, Result};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use crate::feed::Feed;
+
 /// S7: twice Kelir's own limit on a definition.
 const MAX_REQUEST: usize = 2 * 1024 * 1024;
 
@@ -37,10 +41,12 @@ pub(crate) struct Studio {
     root: PathBuf,
     token: String,
     port: u16,
+    feed: Feed,
 }
 
 pub struct Server {
     studio: Arc<Studio>,
+    stop: watch::Sender<bool>,
     v4: TcpListener,
     v6: Option<TcpListener>,
 }
@@ -63,12 +69,15 @@ pub async fn bind(root: &Path, port: Option<u16>) -> Result<Server> {
     let v6 = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port)))
         .await
         .ok();
+    let (stop, stopped) = watch::channel(false);
     Ok(Server {
         studio: Arc::new(Studio {
             root,
             token: token()?,
             port,
+            feed: Feed::new(token()?, stopped),
         }),
+        stop,
         v4,
         v6,
     })
@@ -102,8 +111,9 @@ impl Server {
 
     /// Serves until `stop` resolves and the requests under way have finished.
     pub async fn run(self, stop: impl Future<Output = ()>) -> Result<()> {
+        let (tx, rx) = (self.stop, self.studio.feed.stopped());
+        let feed = feed::run(self.studio.clone());
         let router = router(self.studio);
-        let (tx, rx) = watch::channel(false);
         let serve = |listener: TcpListener| {
             let mut rx = rx.clone();
             let router = router.clone();
@@ -125,7 +135,7 @@ impl Server {
             stop.await;
             let _ = tx.send(true);
         };
-        let (a, b, ()) = tokio::join!(serve(self.v4), v6, stop);
+        let (a, b, (), ()) = tokio::join!(serve(self.v4), v6, feed, stop);
         a.and(b)
             .map_err(|e| KsError::new("KS-SRV-799", format!("the server stopped: {e}")))
     }

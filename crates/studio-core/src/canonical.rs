@@ -51,11 +51,26 @@ pub fn in_order_of(value: &Value, model: &Value) -> Value {
         (Value::Array(v), Value::Array(m)) => Value::Array(
             v.iter()
                 .enumerate()
-                .map(|(i, vv)| in_order_of(vv, m.get(i).unwrap_or(&Value::Null)))
+                .map(|(i, vv)| in_order_of(vv, counterpart(vv, i, m)))
                 .collect(),
         ),
         _ => value.clone(),
     }
+}
+
+/// The element of `model` that `value`, at `i`, was before elements were added,
+/// removed or moved: the same one, else the one it names, else the one there.
+fn counterpart<'a>(value: &Value, i: usize, model: &'a [Value]) -> &'a Value {
+    let at = model.get(i);
+    let named = |name: &str| {
+        let id = value.get(name)?.as_str()?;
+        model.iter().find(|m| m[name] == id)
+    };
+    at.filter(|m| *m == value)
+        .or_else(|| model.iter().find(|m| *m == value))
+        .or_else(|| ["id", "key", "code"].into_iter().find_map(named))
+        .or(at)
+        .unwrap_or(&Value::Null)
 }
 
 #[derive(Clone, Copy)]
@@ -287,6 +302,25 @@ mod tests {
         let once = to_bytes(Some(Kind::Form), &v);
         let reparsed: Value = serde_json::from_slice(&once).unwrap();
         assert_eq!(to_bytes(Some(Kind::Form), &reparsed), once);
+    }
+
+    #[test]
+    fn an_element_keeps_its_own_order_when_others_move() {
+        let file = serde_json::json!([
+            { "id": "a", "z": 1, "b": 2 },
+            { "b": 2, "id": "b", "z": 1 },
+            { "to": "x", "from": "y" }
+        ]);
+        let edited = serde_json::json!([
+            { "z": 0, "new": 1, "id": "n" },
+            { "from": "y", "to": "x" },
+            { "b": 3, "id": "a", "z": 1 },
+            { "id": "b", "b": 2, "z": 1 }
+        ]);
+        assert_eq!(
+            in_order_of(&edited, &file).to_string(),
+            r#"[{"id":"n","z":0,"new":1},{"to":"x","from":"y"},{"id":"a","z":1,"b":3},{"b":2,"id":"b","z":1}]"#
+        );
     }
 
     #[test]

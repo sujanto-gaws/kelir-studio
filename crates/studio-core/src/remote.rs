@@ -220,6 +220,19 @@ impl Client {
         Ok(rows)
     }
 
+    /// How many rows a listing has, without reading them.
+    pub async fn total(&self, path: &str) -> Result<u64> {
+        let mut url = self.api(path);
+        url.query_pairs_mut().append_pair("pageSize", "1");
+        let resp = self.send(self.authed(self.http.get(url))).await?;
+        let envelope = self.read(resp).await?.unwrap_or(Value::Null);
+        let total = envelope.pointer("/meta/total").and_then(Value::as_u64);
+        total.ok_or_else(|| {
+            KsError::new("KS-REMOTE-200", format!("{path} did not answer a list"))
+                .with_env(&self.env)
+        })
+    }
+
     /// `POST /api/v1<path>`; `None` for a 204.
     pub async fn post(&self, path: &str, body: &Value, with_auth: bool) -> Result<Option<Value>> {
         let mut req = self.http.post(self.api(path)).json(body);

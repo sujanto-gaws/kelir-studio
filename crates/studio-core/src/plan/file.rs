@@ -90,12 +90,17 @@ fn action(a: &Action) -> Value {
     if let Some(pin) = &a.pin {
         out.insert("pin".into(), json!(pin));
     }
-    out.insert("desiredDigest".into(), json!(a.desired_digest));
+    if !a.desired_digest.is_empty() {
+        out.insert("desiredDigest".into(), json!(a.desired_digest));
+    }
     out.insert("detail".into(), json!(a.detail));
     out.insert("changes".into(), json!(a.changes));
     out.insert("after".into(), json!(a.after));
     if let Some(revision) = a.replaces {
         out.insert("replaces".into(), json!(revision));
+    }
+    if a.superseded {
+        out.insert("superseded".into(), json!(true));
     }
     Value::Object(out)
 }
@@ -201,11 +206,14 @@ struct ActionPart {
     action: Verb,
     r#ref: RefPart,
     pin: Option<Pin>,
+    #[serde(default)]
     desired_digest: String,
     detail: String,
     changes: Vec<Change>,
     after: Vec<usize>,
     replaces: Option<i64>,
+    #[serde(default)]
+    superseded: bool,
 }
 
 impl From<ActionPart> for Action {
@@ -220,6 +228,7 @@ impl From<ActionPart> for Action {
             changes: a.changes,
             after: a.after,
             replaces: a.replaces,
+            superseded: a.superseded,
         }
     }
 }

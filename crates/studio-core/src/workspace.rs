@@ -29,6 +29,14 @@ pub struct App {
 }
 
 impl App {
+    /// This app with another manifest, such as an earlier one.
+    pub(crate) fn with_manifest(&self, manifest: Map<String, Value>) -> App {
+        App {
+            root: self.root.clone(),
+            manifest,
+        }
+    }
+
     /// KARF R-1: the nearest directory at or above `start` holding `plugin.json`.
     pub fn find(start: &Path) -> Result<App> {
         App::open(&find_root(start)?)

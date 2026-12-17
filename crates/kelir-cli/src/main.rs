@@ -18,7 +18,7 @@ use studio_core::envs::{self, Environment};
 use studio_core::exec::Phase;
 use studio_core::index::RemoteIndex;
 use studio_core::kelir_rules;
-use studio_core::model::DefRef;
+use studio_core::model::{DefRef, Kind};
 use studio_core::pull::{self, Outcome, PullOptions, Scope};
 use studio_core::read::{self, DiffState};
 use studio_core::remote::{Client, KelirVersion};
@@ -183,7 +183,8 @@ enum Command {
     Apply {
         /// A plan saved with `kelir plan --out`; without one, apply plans first
         #[arg(value_name = "PLAN.JSON",
-              conflicts_with_all = ["only", "adopt", "replace_drifted", "replace_drafts", "verify"])]
+              conflicts_with_all = ["only", "adopt", "replace_drifted", "replace_drafts", "verify",
+                                    "deprecate_removed", "deprecate_superseded"])]
         plan: Option<PathBuf>,
         #[command(flatten)]
         flags: PlanFlags,
@@ -194,11 +195,24 @@ enum Command {
         #[arg(long, value_name = "AGE", default_value = "24h", value_parser = age)]
         max_plan_age: Duration,
     },
+    /// Take one definition out of use; nothing is deleted
+    Deprecate {
+        /// form, workflow, document-type, list or menu
+        #[arg(value_parser = kind)]
+        kind: Kind,
+        key: String,
+        /// Deprecate a form or workflow another account published
+        #[arg(long)]
+        adopt: bool,
+        /// Write without asking
+        #[arg(long)]
+        auto_approve: bool,
+    },
     /// Make staged drafts, lists, document types and menus live
     Publish {
         /// A plan saved with `kelir plan --out` and applied; without one, publish plans first
         #[arg(value_name = "PLAN.JSON",
-              conflicts_with_all = ["only", "adopt", "replace_drifted"])]
+              conflicts_with_all = ["only", "adopt", "replace_drifted", "deprecate_removed", "deprecate_superseded"])]
         plan: Option<PathBuf>,
         #[command(flatten)]
         scope: plan::Scope,
@@ -209,6 +223,11 @@ enum Command {
         #[arg(long, value_name = "AGE", default_value = "24h", value_parser = age)]
         max_plan_age: Duration,
     },
+}
+
+fn kind(name: &str) -> std::result::Result<Kind, String> {
+    Kind::from_name(name)
+        .ok_or_else(|| "one of form, workflow, document-type, list, menu".to_string())
 }
 
 fn main() -> ExitCode {
@@ -369,6 +388,15 @@ async fn run(cli: Cli) -> Result<u8> {
                 max_plan_age: *max_plan_age,
             };
             apply::command(&cli, &args).await
+        }
+        Command::Deprecate {
+            kind,
+            key,
+            adopt,
+            auto_approve,
+        } => {
+            let r = DefRef::new(*kind, key.clone());
+            apply::deprecate(&cli, &r, *adopt, *auto_approve).await
         }
         Command::Publish {
             plan,

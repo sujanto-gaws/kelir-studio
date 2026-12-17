@@ -7,7 +7,8 @@ use std::path::Path;
 use studio_core::index::RemoteIndex;
 use studio_core::model::{DefRef, Kind};
 use studio_core::plan::file::{self, Header};
-use studio_core::plan::{self, Action, Facts, Live, Me, Owner, Plan, PlanOptions};
+use studio_core::plan::retire::{self, Ask, Retire};
+use studio_core::plan::{self, Action, Facts, Live, Me, Owner, Plan, PlanOptions, Verb};
 use studio_core::validate as validation;
 use studio_core::workspace::App;
 use studio_core::{KsError, Result};
@@ -28,6 +29,12 @@ pub struct Scope {
     /// Plan over a live revision someone else published since
     #[arg(long)]
     pub replace_drifted: bool,
+    /// Take out of use what earlier commits of plugin.json listed and it no longer does
+    #[arg(long)]
+    pub deprecate_removed: bool,
+    /// Take out of use the older live revisions of this app's workflows
+    #[arg(long)]
+    pub deprecate_superseded: bool,
 }
 
 /// What `plan` and `apply` take besides.
@@ -152,6 +159,28 @@ async fn make(
 ) -> Result<Plan> {
     let index = RemoteIndex::load(&target.client).await?;
     let owner = Owner::find(&target.client, &me, target.env.account.as_deref()).await?;
+    let mut ask = Ask {
+        deprecate_removed: flags.scope.deprecate_removed,
+        ..Ask::default()
+    };
+    if flags.scope.deprecate_superseded {
+        let workflows = refs.iter().filter(|r| r.kind == Kind::Workflow);
+        ask.superseded = workflows.cloned().collect();
+    }
+    let mut notes = Vec::new();
+    // A plan of selected definitions says nothing of the others.
+    if flags.scope.only.is_empty() {
+        let removed = retire::removed(app)?;
+        if ask.deprecate_removed {
+            match &removed {
+                None => notes.push("--deprecate-removed found no git history of plugin.json, so nothing is known as removed"),
+                Some(r) if r.shallow => notes.push("this is a shallow clone, so --deprecate-removed may miss what older commits listed"),
+                Some(_) => {}
+            }
+        }
+        ask.removed = removed.unwrap_or_default().refs;
+    }
+    let retire = Retire::read(&target.client, &index, &owner, &ask).await?;
     let held = plan::read(&target.client, &index, refs, &owner).await?;
     let mut desired = BTreeMap::new();
     for r in refs {
@@ -169,6 +198,7 @@ async fn make(
         owner,
         last_apply: plan::last_apply(app, &target.env.name),
         refused: BTreeMap::new(),
+        retire,
     };
     let opts = PlanOptions {
         adopt: flags.scope.adopt,
@@ -176,7 +206,75 @@ async fn make(
         replace_drafts: flags.replace_drafts,
         to_publish,
     };
-    plan::make(&target.client, facts, &opts, flags.verify).await
+    let mut plan = plan::make(&target.client, facts, &opts, flags.verify).await?;
+    plan.warnings.extend(notes.into_iter().map(String::from));
+    Ok(plan)
+}
+
+/// A plan that takes one definition out of use, whether or not the manifest
+/// lists it.
+pub async fn deprecation(
+    app: &App,
+    target: &Target,
+    r: &DefRef,
+    adopt: bool,
+) -> Result<(Plan, Me)> {
+    let client = &target.client;
+    let me = Me::load(client).await?;
+    let index = RemoteIndex::load(client).await?;
+    let Some(row) = index.latest(r) else {
+        return Err(
+            KsError::new("KS-PLAN-234", format!("{r} is not in the tenant"))
+                .with_env(&target.env.name),
+        );
+    };
+    let owner = Owner::find(client, &me, target.env.account.as_deref()).await?;
+    let ask = Ask {
+        named: Some(r.clone()),
+        ..Ask::default()
+    };
+    let facts = Facts {
+        desired: BTreeMap::new(),
+        held: BTreeMap::new(),
+        live: Live::default(),
+        externals: BTreeSet::new(),
+        me: me.clone(),
+        retire: Retire::read(client, &index, &owner, &ask).await?,
+        owner,
+        last_apply: BTreeMap::new(),
+        refused: BTreeMap::new(),
+    };
+    let opts = PlanOptions {
+        adopt,
+        to_publish: true,
+        ..PlanOptions::default()
+    };
+    let mut plan = plan::make(client, facts, &opts, false).await?;
+    if r.kind == Kind::DocumentType && plan.has_changes() {
+        // Best effort: it needs `document:read`, and counts what that account may see.
+        let route = format!("/documents?documentTypeId={}", row.id);
+        if let Ok(n) = client.total(&route).await {
+            let s = if n == 1 { "" } else { "s" };
+            let seen = format!(
+                "{n} document{s} of this type, as far as {} may see",
+                me.username
+            );
+            plan.warnings.push(seen);
+        }
+    }
+    let file = app.read_definition(r).ok().flatten();
+    let says_so = file.is_some_and(|f| f["status"] == "DEPRECATED" || f["isEnabled"] == false);
+    if app.definitions()?.contains(r) && !says_so && plan.has_changes() {
+        plan.warnings.push(format!(
+            "plugin.json still lists {r}, so the next publish brings it back; remove it there{}",
+            match r.kind {
+                Kind::Form | Kind::Workflow => "",
+                Kind::Menu => ", or set `isEnabled` to false",
+                _ => ", or set its `status` to DEPRECATED",
+            }
+        ));
+    }
+    Ok((plan, me))
 }
 
 pub fn print_text(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<()> {
@@ -217,7 +315,10 @@ pub fn print_text(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<
         }
     };
     section("apply (drafts, invisible to users)", &plan.apply);
-    section("publish (go live)", &plan.publish);
+    let retired = plan.count(Verb::Deprecate);
+    let live = plan.publish.len() - retired;
+    section("publish (go live)", &plan.publish[..live]);
+    section("deprecate (out of use)", &plan.publish[live..]);
     if !plan.blocked.is_empty() {
         println!("\nblocked");
         for b in &plan.blocked {
@@ -251,10 +352,13 @@ pub fn print_text(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<
             println!("warning: {w}");
         }
     }
+    let deprecated = match retired {
+        0 => String::new(),
+        n => format!("{n} to deprecate, "),
+    };
     println!(
-        "\n{} to stage, {} to go live, {} blocked.",
+        "\n{} to stage, {live} to go live, {deprecated}{} blocked.",
         plan.apply.len(),
-        plan.publish.len(),
         plan.blocked.len()
     );
     Ok(())

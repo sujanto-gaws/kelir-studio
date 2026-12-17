@@ -5,6 +5,7 @@
 
 mod checks;
 pub mod file;
+pub mod retire;
 
 pub use checks::{missing_to_apply, missing_to_publish, require_dry_run};
 
@@ -211,6 +212,8 @@ pub struct Facts {
     pub last_apply: BTreeMap<DefRef, String>,
     /// What the tenant checks refuse, found on a first pass ([`make`]).
     pub refused: BTreeMap<DefRef, Vec<Blocked>>,
+    /// What may be taken out of use.
+    pub retire: retire::Retire,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -223,10 +226,11 @@ pub enum Verb {
     Update,
     Rebind,
     Numbering,
+    Deprecate,
 }
 
 impl Verb {
-    pub const ALL: [Verb; 7] = [
+    pub const ALL: [Verb; 8] = [
         Verb::Create,
         Verb::Revise,
         Verb::UpdateDraft,
@@ -234,6 +238,7 @@ impl Verb {
         Verb::Update,
         Verb::Rebind,
         Verb::Numbering,
+        Verb::Deprecate,
     ];
 
     pub fn name(self) -> &'static str {
@@ -245,6 +250,7 @@ impl Verb {
             Verb::Update => "update",
             Verb::Rebind => "rebind",
             Verb::Numbering => "numbering",
+            Verb::Deprecate => "deprecate",
         }
     }
 }
@@ -282,6 +288,7 @@ pub struct Action {
     pub r: DefRef,
     /// `None` when an earlier action of this plan makes what this one acts on.
     pub pin: Option<Pin>,
+    /// Empty for a `deprecate`, which no file describes.
     pub desired_digest: String,
     /// `r7 → new draft`.
     pub detail: String,
@@ -290,6 +297,8 @@ pub struct Action {
     pub after: Vec<usize>,
     /// For a `go-live`, the live revision it takes over from.
     pub replaces: Option<i64>,
+    /// For a `deprecate`, whether a newer live revision must remain.
+    pub superseded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -583,6 +592,7 @@ pub fn build(facts: &Facts, opts: &PlanOptions) -> Plan {
         }
     }
     plan.no_op.sort();
+    retire::add(&mut plan, facts, opts.adopt);
     plan
 }
 
@@ -692,6 +702,7 @@ fn versioned(
                 changes,
                 after: Vec::new(),
                 replaces: live.map(|l| l.revision),
+                superseded: false,
             });
             return;
         }
@@ -745,6 +756,7 @@ fn versioned(
             .unwrap_or_default(),
         after: Vec::new(),
         replaces: None,
+        superseded: false,
     });
     go_live.push(Action {
         seq: 0,
@@ -756,6 +768,7 @@ fn versioned(
         changes: Vec::new(),
         after: vec![seq],
         replaces: live.map(|l| l.revision),
+        superseded: false,
     });
 }
 
@@ -902,6 +915,7 @@ fn in_place(
             changes,
             after,
             replaces: None,
+            superseded: false,
         });
         *next
     };

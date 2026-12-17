@@ -53,6 +53,8 @@ pub struct State {
     pub dry_run_documented: bool,
     /// Keys whose revisions were all deleted: Kelir answers a create with 409.
     pub retired_keys: Vec<String>,
+    /// Whether a form can be deprecated. `v1.0.0` has no route for it.
+    pub form_deprecation: bool,
     /// Document types with documents that pinned no form.
     pub unpinned: Vec<String>,
     /// Details a save is refused with, for every save.
@@ -344,6 +346,14 @@ fn router(state: Shared) -> Router {
         .route(
             "/api/v1/rad/forms/{id}/publish",
             post(|s, h, p| go_live(s, h, p, Coll::Forms)),
+        )
+        .route(
+            "/api/v1/rad/forms/{id}/deprecate",
+            post(|s, h, p| deprecate(s, h, p, Coll::Forms)),
+        )
+        .route(
+            "/api/v1/workflow/definitions/{id}/deprecation",
+            post(|s, h, p| deprecate(s, h, p, Coll::Workflows)),
         )
         .route(
             "/api/v1/workflow/definitions/{id}/publication",
@@ -652,6 +662,12 @@ async fn open_api(AxState(s): AxState<Shared>) -> Response {
         paths.insert(
             format!("{base}/{{id}}/revisions"),
             json!({ "post": write() }),
+        );
+    }
+    if s.form_deprecation {
+        paths.insert(
+            "/api/v1/rad/forms/{id}/deprecate".into(),
+            json!({ "post": {} }),
         );
     }
     axum::Json(json!({ "openapi": "3.1.0", "paths": paths })).into_response()
@@ -980,6 +996,39 @@ async fn go_live(
     });
     row["publishedBy"] = json!("u-1");
     row["publishedAt"] = now.clone();
+    row["updatedAt"] = now;
+    let row = row.clone();
+    answer(&mut s, StatusCode::OK, row)
+}
+
+async fn deprecate(
+    AxState(s): AxState<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    coll: Coll,
+) -> Response {
+    let mut s = s.lock().unwrap();
+    count(&mut s, &format!("deprecate {}", coll.name()));
+    if matches!(coll, Coll::Forms) && !s.form_deprecation {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    let Some(at) = coll.rows(&s).iter().position(|r| r["id"] == id.as_str()) else {
+        return refuse(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found", json!([]));
+    };
+    let status = coll.rows(&s)[at]["status"].clone();
+    if status == "DRAFT" || status == "DEPRECATED" {
+        return refuse(StatusCode::CONFLICT, "CONFLICT", "not live", json!([]));
+    }
+    if s.fails(Fault::Before) {
+        return unavailable();
+    }
+    s.writes += 1;
+    let now = s.now();
+    let row = &mut coll.rows_mut(&mut s)[at];
+    row["status"] = json!("DEPRECATED");
     row["updatedAt"] = now;
     let row = row.clone();
     answer(&mut s, StatusCode::OK, row)

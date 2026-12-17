@@ -13,8 +13,6 @@ pub mod error;
 pub mod exec;
 pub mod git;
 pub mod index;
-pub mod kelir_rules;
-pub mod model;
 pub mod normalise;
 pub mod plan;
 pub mod pull;
@@ -24,6 +22,8 @@ pub mod remote;
 pub mod secret;
 pub mod validate;
 pub mod workspace;
+
+pub use studio_rules::{kelir_rules, model};
 
 pub use error::{KsError, Result};
 

@@ -85,6 +85,9 @@ jobs:
           key: cargo-ui-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-ui-${{ runner.os }}-
 
+      - name: Kelir's rules for the browser
+        run: scripts/wasm.sh
+
       - name: Lint, type check, unit tests and build
         working-directory: packages/studio-ui
         run: |

@@ -16,8 +16,8 @@ on:
       - Cargo.lock
       - crates/kelir-cli/Cargo.toml
       - crates/kelir-cli/src/**
-      - crates/studio-core/Cargo.toml
       - crates/studio-core/src/**
+      - crates/studio-rules/**
   pull_request:
     paths: *paths
   workflow_dispatch:

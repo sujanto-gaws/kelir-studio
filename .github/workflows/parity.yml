@@ -13,8 +13,8 @@ on:
       - scripts/lib/**
       - testdata/parity/**
       - Cargo.lock
-      - crates/studio-core/Cargo.toml
-      - crates/studio-core/src/kelir_rules.rs
+      - Cargo.toml
+      - crates/studio-rules/**
       - crates/studio-core/tests/parity.rs
   pull_request:
     paths: *paths

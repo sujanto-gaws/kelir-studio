@@ -21,6 +21,7 @@ use crate::kelir_rules;
 use crate::model::{DefRef, Kind, is_portable_key};
 use crate::range::Range;
 use crate::workspace::{MANIFEST, is_inside};
+use studio_rules::escape;
 
 /// What validation cannot check: document types, for which `kelir-schema` has
 /// no validator, the manifest until PMS 1.1.0 (K7), and what needs the tenant.
@@ -588,7 +589,7 @@ fn check_definition(l: &Loaded, known: &BTreeSet<DefRef>, report: &mut Report) {
     check_shape(l, report);
     for refusal in kelir_rules::check(l.r.kind, &l.body) {
         report.violations.push(Violation {
-            code: "KS-VAL-100",
+            code: studio_rules::KELIR_REFUSES,
             severity: Severity::Error,
             file: l.path.clone(),
             pointer: refusal.pointer,
@@ -1178,11 +1179,6 @@ fn check_value(file: &str, at: &str, name: &str, v: &Value, ty: Ty, report: &mut
 
 fn pointer(tokens: &[&str]) -> String {
     tokens.iter().map(|t| format!("/{}", escape(t))).collect()
-}
-
-/// RFC 6901.
-pub(crate) fn escape(token: &str) -> String {
-    token.replace('~', "~0").replace('/', "~1")
 }
 
 #[cfg(test)]

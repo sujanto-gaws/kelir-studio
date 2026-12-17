@@ -60,6 +60,8 @@ export interface Violation {
   severity: 'error' | 'warning'
   file: string
   pointer: string
+  /** Kelir's own code, when the rule is Kelir's. */
+  kelirCode?: string
   message: string
 }
 

@@ -29,8 +29,8 @@ trap kelir_cleanup EXIT
 # The commit `kelir-schema` is pinned to.
 kelir_pinned() {
   local rev
-  rev=$(sed -nE 's/^kelir-schema = .*rev = "([0-9a-f]{40})".*/\1/p' crates/studio-core/Cargo.toml)
-  [ -n "$rev" ] || { echo "no kelir-schema rev in crates/studio-core/Cargo.toml" >&2; return 1; }
+  rev=$(sed -nE 's/^kelir-schema = .*rev = "([0-9a-f]{40})".*/\1/p' Cargo.toml)
+  [ -n "$rev" ] || { echo "no kelir-schema rev in Cargo.toml" >&2; return 1; }
   echo "$rev"
 }
 

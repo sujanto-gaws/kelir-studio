@@ -74,5 +74,7 @@ export const api = {
     }),
   remove: (r: Ref, baseDigest: string | null) =>
     call<void>('DELETE', at(r), { baseDigest, tab: TAB }),
+  /** The report as if the file held `text`. */
+  check: (r: Ref, text: string) => call<Report>('POST', '/validate/body', { ...refOf(r), text }),
   validate: () => call<Report>('POST', '/validate'),
 }

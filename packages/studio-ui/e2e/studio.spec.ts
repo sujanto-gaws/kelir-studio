@@ -87,6 +87,46 @@ test('what is wrong is saved and told, unless it is not JSON', async ({ page, ap
   expect(app.read(NOTE)).toBe(before)
 })
 
+test('what is typed is checked at once, and a click leads to the problem', async ({
+  page,
+  app,
+}) => {
+  const asked: string[] = []
+  page.on('request', (r) => asked.push(new URL(r.url()).pathname))
+  const editor = await openNote(page, app)
+  await expect.poll(() => asked.some((p) => p.endsWith('.wasm'))).toBe(true)
+  // Only the rules in the browser are left to find it.
+  await page.route('**/validate/body', (route) => route.abort())
+  const problems = page.getByRole('region', { name: 'Problems' })
+  await change(page, editor, '"key": "note"', '"key": "no note"')
+  const found = problems.getByRole('button', { name: /components\/0\/key/ })
+  await expect(found.first()).toBeVisible()
+  await expect(page.locator('.cm-lintRange-error').first()).toBeVisible()
+  expect(app.git('status', '--porcelain')).toBe('')
+
+  await page.keyboard.press('ControlOrMeta+Home')
+  await found.first().click()
+  await expect(editor).toBeFocused()
+  await expect(page.locator('.cm-activeLine')).toContainText('no note')
+})
+
+test('a reference that leads nowhere is told while typing', async ({ page, app }) => {
+  await page.goto(app.url)
+  await page
+    .getByRole('navigation')
+    .getByRole('button', { name: /^SUPPLIER_NOTE/ })
+    .click()
+  const editor = page.getByRole('textbox', { name: 'document-types/supplier_note.json as JSON' })
+  await change(page, editor, '"formKey": "supplier_note"', '"formKey": "nowhere"')
+  const problems = page.getByRole('region', { name: 'Problems' })
+  await expect(problems).toContainText('nowhere')
+  // And found again once the file it names is there.
+  const form = JSON.parse(app.read(NOTE))
+  form.formKey = form.definition.formId = 'nowhere'
+  app.write('forms/nowhere.json', JSON.stringify(form))
+  await expect(problems).not.toContainText('neither in this app')
+})
+
 test('an outside edit reloads a file with nothing unsaved', async ({ page, app }) => {
   const editor = await openNote(page, app)
   app.edit(NOTE, `"title": "${titleOf(app)}"`, '"title": "From outside"')

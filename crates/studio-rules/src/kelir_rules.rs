@@ -80,7 +80,7 @@ pub fn pointer_of(body: &Map<String, Value>, path: &str) -> String {
     }
     tokens
         .iter()
-        .map(|t| format!("/{}", crate::validate::escape(t)))
+        .map(|t| format!("/{}", crate::escape(t)))
         .collect()
 }
 
@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn the_stated_commit_is_the_one_cargo_pins() {
-        let manifest = include_str!("../Cargo.toml");
+        let manifest = include_str!("../../../Cargo.toml");
         assert!(manifest.contains(&format!("rev = \"{SCHEMA_REV}\"")));
     }
 

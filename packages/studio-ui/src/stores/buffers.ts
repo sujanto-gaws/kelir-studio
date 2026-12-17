@@ -84,6 +84,16 @@ export const useBuffers = defineStore('buffers', () => {
     }
   }
 
+  function edit(b: Buffer, text: string): void {
+    b.text = text
+  }
+
+  function discard(b: Buffer): void {
+    b.text = b.saved
+    b.error = null
+    b.recovered = false
+  }
+
   /** The file as it is replaces what the editor holds. */
   function take(b: Buffer, disk: Disk): void {
     b.text = b.saved = lines(disk.text)
@@ -222,6 +232,8 @@ export const useBuffers = defineStore('buffers', () => {
     find,
     show,
     close,
+    edit,
+    discard,
     save,
     keepMine,
     takeDisk,

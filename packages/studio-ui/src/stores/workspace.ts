@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 
 import { api, ApiError } from '@/api'
 import type { AppInfo, KsError, Report, Row } from '@/types'
@@ -43,13 +43,5 @@ export const useWorkspace = defineStore('workspace', () => {
     return running
   }
 
-  const errorsIn = computed(() => {
-    const out = new Map<string, number>()
-    for (const v of report.value?.violations ?? []) {
-      if (v.severity === 'error') out.set(v.file, (out.get(v.file) ?? 0) + 1)
-    }
-    return out
-  })
-
-  return { app, rows, report, checking, failure, refresh, errorsIn }
+  return { app, rows, report, checking, failure, refresh }
 })

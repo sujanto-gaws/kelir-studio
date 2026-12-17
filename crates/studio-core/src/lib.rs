@@ -10,6 +10,7 @@ pub mod diff;
 pub mod envs;
 pub mod error;
 pub mod exec;
+pub mod git;
 pub mod index;
 pub mod kelir_rules;
 pub mod model;
@@ -24,3 +25,6 @@ pub mod validate;
 pub mod workspace;
 
 pub use error::{KsError, Result};
+
+/// The version of the Application Repository Format this build reads and writes.
+pub const KARF_VERSION: &str = "1.0.0-draft";

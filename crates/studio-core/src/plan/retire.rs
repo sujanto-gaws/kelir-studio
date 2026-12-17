@@ -3,9 +3,6 @@
 //! (SRS FR-APPLY-009). Never without being asked.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
 
 use futures::{StreamExt, TryStreamExt, stream};
 use serde_json::{Map, Value};
@@ -15,6 +12,7 @@ use super::{
     text,
 };
 use crate::error::{KsError, Result};
+use crate::git;
 use crate::index::{RemoteIndex, Row};
 use crate::model::{DefRef, Kind};
 use crate::remote::Client;
@@ -415,7 +413,7 @@ pub struct Removed {
 /// definition does not say whose it is, as one account may publish many apps;
 /// the manifest's own history does.
 pub fn removed(app: &App) -> Result<Option<Removed>> {
-    let Some(log) = git(&app.root, &["log", "--format=%H", "--", "plugin.json"], "") else {
+    let Some(log) = git::run(&app.root, &["log", "--format=%H", "--", "plugin.json"], "") else {
         return Ok(None);
     };
     let blobs: String = log
@@ -423,7 +421,7 @@ pub fn removed(app: &App) -> Result<Option<Removed>> {
         .map(|commit| format!("{commit}:./plugin.json\n"))
         .collect();
     let mut refs = BTreeSet::new();
-    let all = git(&app.root, &["cat-file", "--batch"], &blobs).unwrap_or_default();
+    let all = git::run(&app.root, &["cat-file", "--batch"], &blobs).unwrap_or_default();
     let id = app.plugin_id()?;
     for old in batch(&all) {
         let Ok(manifest) = serde_json::from_str::<Map<String, Value>>(old) else {
@@ -441,7 +439,7 @@ pub fn removed(app: &App) -> Result<Option<Removed>> {
     }
     let (now, externals) = (app.definitions()?, app.externals()?);
     refs.retain(|r| !now.contains(r) && !externals.contains(r));
-    let shallow = git(&app.root, &["rev-parse", "--is-shallow-repository"], "")
+    let shallow = git::run(&app.root, &["rev-parse", "--is-shallow-repository"], "")
         .is_some_and(|s| s.trim() == "true");
     Ok(Some(Removed { refs, shallow }))
 }
@@ -466,25 +464,4 @@ fn batch(mut out: &str) -> Vec<&str> {
         out = rest.get(size + 1..).unwrap_or("");
     }
     found
-}
-
-fn git(root: &Path, args: &[&str], input: &str) -> Option<String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    let input = input.to_string();
-    // Written beside the reading, so neither side waits on a full pipe.
-    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-    let out = child.wait_with_output().ok()?;
-    let _ = writer.join();
-    out.status
-        .success()
-        .then(|| String::from_utf8(out.stdout).ok())?
 }

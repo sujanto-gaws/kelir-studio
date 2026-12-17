@@ -52,10 +52,10 @@ fn adopting_a_document_type_writes_its_app_by_key() {
 }
 "#
     );
-    // The form is the latest live revision, its definition in authored order.
+    // The form is the latest live revision, its definition as Kelir orders it.
     let form = w.file("forms/purchase_requisition.json");
     assert!(form.starts_with(
-        "{\n  \"definition\": {\n    \"formId\": \"purchase_requisition\",\n    \"version\""
+        "{\n  \"definition\": {\n    \"title\": \"Purchase Requisition\",\n    \"formId\""
     ));
     assert!(form.contains("\"label\": \"Items\""));
     assert_eq!(
@@ -174,13 +174,13 @@ fn diff_is_clean_after_a_pull_and_names_a_local_change() {
     assert!(
         unified
             .lines()
-            .any(|l| l.starts_with('+') && l.ends_with("\"label\": \"Line items\"")),
+            .any(|l| l.starts_with('+') && l.ends_with("\"label\": \"Line items\",")),
         "{unified}"
     );
     assert!(
         unified
             .lines()
-            .any(|l| l.starts_with('-') && l.ends_with("\"label\": \"Items\"")),
+            .any(|l| l.starts_with('-') && l.ends_with("\"label\": \"Items\",")),
         "{unified}"
     );
 }

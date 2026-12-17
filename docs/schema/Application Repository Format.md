@@ -136,11 +136,13 @@ Every definition file, the manifest and the environments file are stored in cano
 
 ### 4.1 Why JFSS and JWSS bodies keep their order
 
-Builders produce JFSS and JWSS with a meaningful member order for humans (`key`, `type`, `label` first) and Kelir stores the body as given. Sorting them would make every builder save look like a rewrite and fight the order Kelir returns. Outside those two bodies, member order has no meaning and sorting keeps diffs minimal.
+Builders and people write JFSS and JWSS with a member order that reads well (`key`, `type`, `label` first), and sorting them would lose it. Outside those two bodies, member order has no such use, and sorting keeps diffs minimal.
+
+The order is the file's alone. Kelir stores both bodies as `jsonb`, which keeps no member order and returns its own. So `pull` lays a definition out in the order of the file it replaces, `diff` compares in that order, and a definition pulled for the first time has Kelir's. *(2026-12-17: this section said Kelir stores the body as given. It does not, and an unchanged form was planned as a revision.)*
 
 ### 4.2 Digest
 
-The **digest** of a definition is `sha256:` followed by the lowercase hex SHA-256 of its canonical bytes. The digest of a *remote* definition is computed after normalisation (System Design §5), so equal content has an equal digest on both sides.
+The **digest** of a definition is `sha256:` followed by the lowercase hex SHA-256 of its canonical bytes **with the members of every object sorted, also inside a JFSS or JWSS `definition`** (§4.1), so it depends on content and not on layout. The digest of a *remote* definition is computed after normalisation (System Design §5), so equal content has an equal digest on both sides.
 
 ## 5. Definition Files
 

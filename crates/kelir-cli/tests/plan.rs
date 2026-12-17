@@ -515,3 +515,47 @@ fn a_target_that_stores_a_dry_run_stops_the_plan() {
         text(&out.stderr)
     );
 }
+
+/// Kelir's `jsonb` keeps no member order, so an authored one never comes back.
+#[test]
+fn member_order_alone_is_not_a_change() {
+    let w = World::new(ours());
+    w.adopt();
+    let path = "forms/purchase_requisition.json";
+    let pulled = w.file(path);
+    let mut form = w.json_file(path);
+    let item = &mut form["definition"]["components"][1]["components"][0];
+    let mut authored = serde_json::Map::new();
+    for name in ["label", "id", "key", "role", "type", "validation"] {
+        authored.insert(name.into(), item[name].clone());
+    }
+    *item = Value::Object(authored);
+    let bytes = studio_core::canonical::to_bytes(Some(studio_core::model::Kind::Form), &form);
+    fs::write(w.app.path().join(path), &bytes).unwrap();
+    assert_ne!(w.file(path), pulled, "the file is laid out its own way");
+
+    let out = w.run(&["plan", "--env", "dev", "--detailed-exitcode"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    let out = w.run(&["diff", "--env", "dev", "--exit-code"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    w.adopt();
+    assert_eq!(
+        w.file(path).as_bytes(),
+        bytes,
+        "pull keeps the file's order"
+    );
+
+    // A real change still shows, and alone.
+    w.stub.state.lock().unwrap().forms[1]["definition"]["components"][1]["label"] = json!("Goods");
+    let out = w.run(&["diff", "--env", "dev", "--unified"]);
+    let changed = text(&out.stdout)
+        .lines()
+        .filter(|l| l.starts_with("    +") || l.starts_with("    -"))
+        .count();
+    assert_eq!(
+        changed,
+        4,
+        "two headers and one line: {}",
+        text(&out.stdout)
+    );
+}

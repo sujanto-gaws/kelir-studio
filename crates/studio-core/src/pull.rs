@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
+use crate::canonical;
 use crate::error::{KsError, Result};
 use crate::index::RemoteIndex;
 use crate::model::{DefRef, Kind};
@@ -182,6 +183,12 @@ pub async fn pull(
     for (r, found) in plan {
         let outcome = match found {
             Found::Write(body, label) => {
+                // An existing file keeps its member order, so a pull changes
+                // only what changed. One that cannot be read is replaced.
+                let body = match app.read_definition(&r) {
+                    Ok(Some(file)) => canonical::in_order_of(&body, &file),
+                    _ => body,
+                };
                 let outcome = match app.write_definition(&r, &body, opts.dry_run)? {
                     WriteOutcome::Created => Outcome::Created,
                     WriteOutcome::Changed => Outcome::Changed,

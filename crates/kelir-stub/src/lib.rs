@@ -736,8 +736,31 @@ async fn one(
         return unauthorised();
     }
     match coll.rows(&s).iter().find(|row| row["id"] == id.as_str()) {
-        Some(row) => ok(row.clone()),
+        Some(row) => {
+            let mut row = row.clone();
+            if let Some(definition) = row.get_mut("definition") {
+                *definition = jsonb(definition);
+            }
+            ok(row)
+        }
         None => refuse(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found", json!([])),
+    }
+}
+
+/// A value as PostgreSQL's `jsonb` gives it back: each object's members by
+/// length of name and then by bytes, whatever order they were stored in.
+fn jsonb(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut members: Vec<_> = map.iter().collect();
+            members.sort_by_key(|(name, _)| (name.len(), name.as_bytes().to_vec()));
+            members
+                .into_iter()
+                .map(|(name, member)| (name.clone(), jsonb(member)))
+                .collect()
+        }
+        Value::Array(items) => items.iter().map(jsonb).collect(),
+        other => other.clone(),
     }
 }
 

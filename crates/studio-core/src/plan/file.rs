@@ -62,7 +62,7 @@ pub fn workspace_digest(app: &App) -> Result<String> {
     let mut lines = BTreeMap::new();
     for r in app.definitions()? {
         if let Some(body) = app.read_definition(&r)? {
-            lines.insert(r.path(), super::digest(r.kind, &body));
+            lines.insert(r.path(), super::digest(&body));
         }
     }
     let listing: String = lines

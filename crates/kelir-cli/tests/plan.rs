@@ -6,7 +6,7 @@ use std::fs;
 
 use common::{World, text};
 use kelir_stub::State;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The fixture as the signed-in account (`u-1`) published it, its document
 /// type on the latest form, and no draft.
@@ -17,7 +17,61 @@ fn ours() -> State {
         row["publishedBy"] = json!("u-1");
     }
     s.document_types[0]["formId"] = json!("f-5");
+    s.permissions.extend(GRANTS.map(String::from));
     s
+}
+
+/// Every grant the app's writes and the tenant checks need.
+const GRANTS: [&str; 15] = [
+    "rad:form:create",
+    "rad:form:update",
+    "rad:form:publish",
+    "workflow:definition:create",
+    "workflow:definition:update",
+    "workflow:definition:publish",
+    "document-type:create",
+    "document-type:update",
+    "rad:list:create",
+    "rad:list:update",
+    "rad:menu:create",
+    "rad:menu:update",
+    "identity:role:read",
+    "identity:user:read",
+    "organization:department:read",
+];
+
+fn relabel_the_form(w: &World) {
+    edit(
+        w,
+        "forms/purchase_requisition.json",
+        "\"label\": \"Items\"",
+        "\"label\": \"Goods\"",
+    );
+}
+
+/// Who may submit, in the fixture's workflow.
+fn submitter(w: &World, rule: &str) {
+    edit(
+        w,
+        "workflows/pr_approval.json",
+        "\"allowedBy\": \"OWNER\"",
+        &format!("\"allowedBy\": {rule}"),
+    );
+}
+
+/// Every problem the published schema has with a plan.
+fn schema_errors(plan: &Value) -> Vec<String> {
+    let schema: Value = serde_json::from_str(include_str!("../../../schema/plan-1.json")).unwrap();
+    jsonschema::validator_for(&schema)
+        .expect("plan-1.json is a JSON Schema")
+        .iter_errors(plan)
+        .map(|e| format!("{}: {e}", e.instance_path()))
+        .collect()
+}
+
+fn definitions(w: &World) -> (Vec<Value>, Vec<Value>) {
+    let s = w.stub.state.lock().unwrap();
+    (s.forms.clone(), s.workflows.clone())
 }
 
 fn edit(w: &World, path: &str, from: &str, to: &str) {
@@ -179,4 +233,285 @@ fn a_selector_must_name_one_of_the_apps_definitions() {
     let out = w.run(&["plan", "--env", "dev", "--only", "list/my_requisitions"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(text(&out.stdout).contains("no change: list my_requisitions\n"));
+}
+
+#[test]
+fn a_saved_plan_follows_its_schema_and_carries_no_body_or_token() {
+    let w = World::new(ours());
+    w.adopt();
+    relabel_the_form(&w);
+    edit(
+        &w,
+        "document-types/pr.json",
+        "\"name\": \"Purchase Requisition\"",
+        "\"name\": \"Requisition\"",
+    );
+    let out = w.run(&["plan", "--env", "dev", "--out", "plan.json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).ends_with("Saved to plan.json.\n"));
+    let plan = w.json_file("plan.json");
+    assert_eq!(schema_errors(&plan), Vec::<String>::new());
+
+    let apply = &plan["phases"]["apply"];
+    assert_eq!(apply.as_array().unwrap().len(), 1);
+    assert_eq!(apply[0]["action"], "revise");
+    assert_eq!(apply[0]["pin"]["id"], "f-5");
+    let publish = &plan["phases"]["publish"];
+    assert_eq!(publish[0]["action"], "go-live");
+    assert_eq!(publish[0]["after"], json!([1]));
+    assert!(publish[0].get("pin").is_none(), "its draft does not exist");
+    assert_eq!(publish[0]["desiredDigest"], apply[0]["desiredDigest"]);
+    assert_eq!(publish[1]["action"], "update");
+    assert_eq!(
+        publish[1]["pin"]["workflows"][0]["workflowDefinitionId"],
+        "w-1"
+    );
+    assert_eq!(plan["target"]["account"], "andi");
+    assert_eq!(plan["target"]["tenant"], "ACME");
+    assert_eq!(plan["summary"]["no-op"], 4);
+
+    let raw = w.file("plan.json");
+    for never in [
+        kelir_stub::TEST_TOKEN,
+        "\"definition\"",
+        "\"components\"",
+        "What do you need?",
+    ] {
+        assert!(!raw.contains(never), "the plan holds {never}");
+    }
+
+    // The same plan on stdout, but for the time it was made.
+    let out = w.run(&["plan", "--env", "dev", "--format", "json"]);
+    let mut printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    printed["createdAt"] = plan["createdAt"].clone();
+    assert_eq!(printed, plan);
+}
+
+#[test]
+fn the_workspace_digest_follows_content_and_not_layout() {
+    let w = World::new(ours());
+    w.adopt();
+    let digest = || {
+        let out = w.run(&["plan", "--env", "dev", "--format", "json"]);
+        let plan: Value = serde_json::from_slice(&out.stdout).expect("a plan");
+        plan["workspaceDigest"].clone()
+    };
+    let before = digest();
+    let path = "lists/my_requisitions.json";
+    let compact = w.json_file(path).to_string();
+    fs::write(w.app.path().join(path), compact).unwrap();
+    assert_eq!(digest(), before);
+    relabel_the_form(&w);
+    assert_ne!(digest(), before);
+}
+
+#[test]
+fn a_blocked_plan_is_still_saved_and_exits_4() {
+    let mut s = ours();
+    s.permissions.retain(|p| p != "rad:form:create");
+    let w = World::new(s);
+    w.adopt();
+    relabel_the_form(&w);
+    let out = w.run(&["plan", "--env", "dev", "--out", "plan.json"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(
+        text(&out.stdout).contains(
+            "KS-PLAN-220  form purchase_requisition  \
+             andi does not hold `rad:form:create`, which revise needs"
+        ),
+        "{}",
+        text(&out.stdout)
+    );
+    let plan = w.json_file("plan.json");
+    assert_eq!(schema_errors(&plan), Vec::<String>::new());
+    assert_eq!(plan["blocked"][0]["code"], "KS-PLAN-220");
+    assert_eq!(plan["phases"]["apply"], json!([]));
+    assert_eq!(plan["phases"]["publish"], json!([]), "no rebind either");
+}
+
+#[test]
+fn a_workflow_names_only_what_the_tenant_has() {
+    const ID: &str = "0198c0de-0000-7000-8000-000000000001";
+    let user = format!("\"USER:{ID}\"");
+    let cases = [
+        ("\"ROLE:BUYER\"", "KS-PLAN-221", "/allowedBy"),
+        (
+            r#"{ "assigneeType": "DEPARTMENT_ROLE", "departmentScope": "PROC", "roleCode": "BUYER" }"#,
+            "KS-PLAN-226",
+            "/allowedBy/departmentScope",
+        ),
+        (user.as_str(), "KS-PLAN-222", "/allowedBy"),
+        ("\"USER:andi\"", "KS-PLAN-222", "/allowedBy"),
+    ];
+    for (rule, code, at) in cases {
+        let w = World::new(ours());
+        w.adopt();
+        submitter(&w, rule);
+        let out = w.run(&["plan", "--env", "dev", "--format", "json"]);
+        assert_eq!(out.status.code(), Some(4), "{rule}: {}", text(&out.stdout));
+        let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let blocked = plan["blocked"].as_array().unwrap();
+        let of = blocked.iter().find(|b| b["code"] == code);
+        let pointer = format!("/definition/transitions/0{at}");
+        assert_eq!(
+            of.map(|b| &b["pointer"]),
+            Some(&json!(pointer)),
+            "{rule}: {blocked:?}"
+        );
+        assert_eq!(schema_errors(&plan), Vec::<String>::new());
+
+        {
+            let mut s = w.stub.state.lock().unwrap();
+            s.roles = vec!["BUYER".into()];
+            s.departments = vec!["PROC".into()];
+            s.user_ids = vec![ID.into()];
+        }
+        let out = w.run(&["plan", "--env", "dev"]);
+        let expected = if rule == "\"USER:andi\"" { 4 } else { 0 };
+        assert_eq!(out.status.code(), Some(expected), "{rule}");
+    }
+}
+
+#[test]
+fn a_check_the_account_may_not_make_is_a_warning() {
+    let mut s = ours();
+    s.permissions.retain(|p| !p.starts_with("identity:"));
+    let w = World::new(s);
+    w.adopt();
+    submitter(&w, "\"ROLE:BUYER\"");
+    let out = w.run(&["plan", "--env", "dev"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    assert!(text(&out.stdout).contains(
+        "warning: workflow roles are not checked: andi does not hold `identity:role:read`"
+    ));
+    assert_eq!(w.stub.state.lock().unwrap().calls("GET /identity/roles"), 0);
+}
+
+/// `v1.0.0` ignores `?dryRun=true` and would store the write.
+#[test]
+fn verify_sends_nothing_to_a_kelir_without_a_dry_run() {
+    let w = World::new(ours());
+    w.adopt();
+    relabel_the_form(&w);
+    let before = definitions(&w);
+    let out = w.run(&["plan", "--env", "dev", "--verify"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(
+        text(&out.stderr).contains("KS-PLAN-231"),
+        "{}",
+        text(&out.stderr)
+    );
+    let s = w.stub.state.lock().unwrap();
+    assert!(
+        !s.calls.keys().any(|c| c.contains("(dry)")),
+        "{:?}",
+        s.calls
+    );
+    drop(s);
+    assert_eq!(definitions(&w), before);
+}
+
+fn verifying() -> World {
+    let mut s = ours();
+    s.dry_run = true;
+    s.dry_run_documented = true;
+    let w = World::new(s);
+    w.adopt();
+    w
+}
+
+#[test]
+fn verify_asks_kelir_about_each_write_and_stores_nothing() {
+    let w = verifying();
+    relabel_the_form(&w);
+    let before = definitions(&w);
+    let out = w.run(&["plan", "--env", "dev", "--verify"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    assert_eq!(definitions(&w), before);
+    assert_eq!(w.stub.state.lock().unwrap().calls("revise forms (dry)"), 1);
+
+    // A draft of this workspace's own is updated, and a new key created.
+    {
+        let mut s = w.stub.state.lock().unwrap();
+        let mut draft = s.forms[1].clone();
+        draft["id"] = json!("f-6");
+        draft["revision"] = json!(6);
+        draft["status"] = json!("DRAFT");
+        draft["title"] = json!("Theirs");
+        s.forms.push(draft);
+        s.workflows.clear();
+        s.document_types.clear();
+    }
+    let before = definitions(&w);
+    let out = w.run(&["plan", "--env", "dev", "--verify", "--replace-drafts"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    assert_eq!(definitions(&w), before);
+    let s = w.stub.state.lock().unwrap();
+    assert_eq!(s.calls("update forms (dry)"), 1);
+    assert_eq!(s.calls("create workflows (dry)"), 1);
+}
+
+#[test]
+fn what_kelir_would_refuse_is_blocked_with_its_own_code() {
+    // Saved, but not published.
+    let w = verifying();
+    w.stub
+        .state
+        .lock()
+        .unwrap()
+        .permissions
+        .retain(|p| p != "identity:role:read");
+    submitter(&w, "\"ROLE:BUYER\"");
+    let out = w.run(&["plan", "--env", "dev", "--verify"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(
+        text(&out.stdout).contains(
+            "KS-PLAN-232  workflow pr_approval  Kelir would refuse to publish it: \
+             `BUYER` is not a live role (ROLE_NOT_LIVE) \
+             at workflows/pr_approval.json#/definition/transitions/0/allowedBy"
+        ),
+        "{}",
+        text(&out.stdout)
+    );
+
+    // Not saved at all.
+    let w = verifying();
+    relabel_the_form(&w);
+    w.stub.state.lock().unwrap().refuse_saves = Some(json!([
+        { "path": "definition.components.1.label", "rule": "r", "code": "NEW_RULE", "message": "no" } ]));
+    let out = w.run(&["plan", "--env", "dev", "--verify", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(4));
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(plan["blocked"][0]["kelirCode"], "NEW_RULE");
+    assert_eq!(
+        plan["blocked"][0]["pointer"],
+        "/definition/components/1/label"
+    );
+    assert_eq!(schema_errors(&plan), Vec::<String>::new());
+
+    // A key whose revisions were all deleted.
+    let w = verifying();
+    {
+        let mut s = w.stub.state.lock().unwrap();
+        s.workflows.clear();
+        s.document_types.clear();
+        s.retired_keys = vec!["pr_approval".into()];
+    }
+    let out = w.run(&["plan", "--env", "dev", "--verify"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(text(&out.stdout).contains("Kelir does not reuse a key"));
+}
+
+#[test]
+fn a_target_that_stores_a_dry_run_stops_the_plan() {
+    let w = verifying();
+    relabel_the_form(&w);
+    w.stub.state.lock().unwrap().dry_run = false;
+    let out = w.run(&["plan", "--env", "dev", "--verify"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(
+        text(&out.stderr).contains("dev stored a dry run of form/purchase_requisition"),
+        "{}",
+        text(&out.stderr)
+    );
 }

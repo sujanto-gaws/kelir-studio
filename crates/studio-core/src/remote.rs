@@ -124,6 +124,12 @@ impl Client {
         })
     }
 
+    /// Kelir's own description of its routes, outside `/api/v1`, no auth. What a
+    /// target can do is read here, because its version does not say (§6.6).
+    pub async fn open_api(&self) -> Result<Value> {
+        self.bare(self.url("api/docs/openapi.json")).await
+    }
+
     /// `GET /deployment`: whether login needs a tenant code (FR-ENV-010).
     pub async fn multi_tenant(&self) -> Result<bool> {
         let body = self.bare(self.url("deployment")).await?;
@@ -222,6 +228,21 @@ impl Client {
         }
         let resp = self.send(req).await?;
         Ok(self.read(resp).await?.map(data))
+    }
+
+    /// A definition write under `?dryRun=true`: Kelir checks it and stores
+    /// nothing. Only for a target whose [`Client::open_api`] lists the
+    /// parameter; one that does not know it stores the write.
+    pub async fn dry_run(&self, path: &str, body: &Value, put: bool) -> Result<Value> {
+        let mut url = self.api(path);
+        url.query_pairs_mut().append_pair("dryRun", "true");
+        let req = if put {
+            self.http.put(url)
+        } else {
+            self.http.post(url)
+        };
+        let resp = self.send(self.authed(req.json(body))).await?;
+        Ok(data(self.read(resp).await?.unwrap_or(Value::Null)))
     }
 
     fn authed(&self, req: RequestBuilder) -> RequestBuilder {

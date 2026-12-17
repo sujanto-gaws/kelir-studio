@@ -1,0 +1,9 @@
+{
+  "isEnabled": true,
+  "label": "My requisitions",
+  "menuKey": "procurement_requisitions",
+  "parentMenuKey": "procurement",
+  "requiredPermission": "document:read",
+  "routePath": "/lists/my_requisitions",
+  "sortOrder": 1
+}

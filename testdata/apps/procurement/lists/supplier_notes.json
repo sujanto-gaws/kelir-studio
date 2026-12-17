@@ -1,0 +1,14 @@
+{
+  "columns": [
+    {
+      "columnKey": "title",
+      "isSortable": true,
+      "label": "Title"
+    }
+  ],
+  "filters": [],
+  "listKey": "supplier_notes",
+  "pageSize": 20,
+  "status": "ACTIVE",
+  "title": "Supplier notes"
+}

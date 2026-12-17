@@ -1,0 +1,59 @@
+name: Round trip
+
+# Plan §6 criteria 1, 3 and 4 against real Kelirs: an app published to an empty
+# tenant and pulled back is unchanged, a second run writes nothing, and a killed
+# apply leaves nothing live. It builds Kelir's release image, so it runs only
+# when something that can change the outcome changes.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/round-trip.yml
+      - scripts/round-trip.sh
+      - scripts/lib/**
+      - testdata/apps/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/kelir-cli/Cargo.toml
+      - crates/kelir-cli/src/**
+      - crates/studio-core/Cargo.toml
+      - crates/studio-core/src/**
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: round-trip-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  round-trip:
+    name: Round trip (Kelir ${{ matrix.kelir }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each Kelir tag the CLI supports, and the commit `kelir-schema` is
+        # pinned to. The same list is in scripts/round-trip.sh.
+        kelir: [v1.0.0, pinned]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Apply, publish, pull, compare, and again
+        run: scripts/round-trip.sh ${{ matrix.kelir }}

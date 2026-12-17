@@ -1,0 +1,30 @@
+{
+  "category": "PROCUREMENT",
+  "defaultSecurityLevel": "CONFIDENTIAL",
+  "description": "Asks to buy something.",
+  "formKey": "purchase_requisition",
+  "listKey": "my_requisitions",
+  "name": "Purchase Requisition",
+  "numberingRule": {
+    "gapPolicy": "GAPLESS",
+    "ruleTemplate": "PR-{year}-{sequence}",
+    "sequencePadding": 4,
+    "sequenceScope": "YEAR"
+  },
+  "status": "ACTIVE",
+  "targetEntityType": "PARTY",
+  "typeCode": "PR",
+  "workflows": [
+    {
+      "priority": 1,
+      "workflowKey": "pr_approval"
+    },
+    {
+      "conditionExpression": "{\"<\": [{\"var\": \"total\"}, 10]}",
+      "priority": 2,
+      "validFrom": "2026-01-01",
+      "validTo": "2030-12-31",
+      "workflowKey": "note_filing"
+    }
+  ]
+}

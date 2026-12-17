@@ -1,0 +1,51 @@
+{
+  "definition": {
+    "workflowKey": "pr_approval",
+    "version": "1.0.0",
+    "name": "PR approval",
+    "initialState": "DRAFT",
+    "states": [
+      {
+        "code": "DRAFT",
+        "name": "Draft",
+        "mapsToDocumentStatus": "DRAFT"
+      },
+      {
+        "code": "REVIEW",
+        "name": "Review",
+        "mapsToDocumentStatus": "IN_REVIEW",
+        "task": {
+          "taskDefinitionKey": "review",
+          "taskName": "Review",
+          "assignment": {
+            "assigneeType": "ROLE",
+            "roleCode": "ROLE-ADMIN"
+          }
+        }
+      },
+      {
+        "code": "DONE",
+        "name": "Done",
+        "mapsToDocumentStatus": "COMPLETED",
+        "isFinal": true
+      }
+    ],
+    "transitions": [
+      {
+        "from": "DRAFT",
+        "to": "REVIEW",
+        "action": "SUBMIT",
+        "allowedBy": "OWNER"
+      },
+      {
+        "from": "REVIEW",
+        "to": "DONE",
+        "action": "APPROVE",
+        "allowedBy": "ROLE:ROLE-ADMIN"
+      }
+    ]
+  },
+  "description": "One administrator approves.",
+  "name": "PR approval",
+  "workflowKey": "pr_approval"
+}

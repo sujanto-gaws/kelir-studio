@@ -6,12 +6,15 @@ import { onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
 import { difference, editing } from '@/lib/editor'
 import { locate } from '@/lib/pointer'
+import { suggestRoles } from '@/lib/roles'
+import { useEnvs } from '@/stores/envs'
 import type { Violation } from '@/types'
 
 const props = defineProps<{ label: string; problems: Violation[] }>()
 const text = defineModel<string>({ required: true })
 
 const host = useTemplateRef('host')
+const envs = useEnvs()
 let view: EditorView | undefined
 
 const recheck = StateEffect.define()
@@ -44,6 +47,7 @@ onMounted(() => {
       extensions: [
         editing,
         marks,
+        suggestRoles(() => envs.roles),
         EditorView.contentAttributes.of({ 'aria-label': props.label }),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) text.value = u.state.doc.toString()

@@ -18,10 +18,12 @@ use serde_json::{Value, json};
 
 use crate::canonical;
 use crate::diff::{self, Change};
+use crate::envs::Environment;
 use crate::error::{KsError, Result};
 use crate::index::{RemoteIndex, Row};
 use crate::model::{DefRef, Kind};
 use crate::normalise;
+use crate::plan::retire::{Ask, Retire};
 use crate::remote::Client;
 use crate::workspace::App;
 
@@ -539,6 +541,76 @@ pub(crate) async fn read_in_place(
 
 fn text(v: &Value, name: &str) -> Option<String> {
     v.get(name).and_then(Value::as_str).map(str::to_string)
+}
+
+/// What a plan of an app covers, and what it may do.
+pub struct Request {
+    pub refs: Vec<DefRef>,
+    /// `refs` is all the manifest lists, so what it no longer lists counts too.
+    pub whole: bool,
+    pub deprecate_removed: bool,
+    pub deprecate_superseded: bool,
+    pub options: PlanOptions,
+    /// Have Kelir check each write without storing it: the one thing here that
+    /// sends more than `GET`.
+    pub verify: bool,
+}
+
+/// The plan for the files on disk against what the tenant holds now.
+pub async fn of_app(
+    app: &App,
+    client: &Client,
+    env: &Environment,
+    me: Me,
+    request: &Request,
+) -> Result<Plan> {
+    let refs = &request.refs;
+    let index = RemoteIndex::load(client).await?;
+    let owner = Owner::find(client, &me, env.account.as_deref()).await?;
+    let mut ask = Ask {
+        deprecate_removed: request.deprecate_removed,
+        ..Ask::default()
+    };
+    if request.deprecate_superseded {
+        let workflows = refs.iter().filter(|r| r.kind == Kind::Workflow);
+        ask.superseded = workflows.cloned().collect();
+    }
+    let mut notes = Vec::new();
+    // A plan of selected definitions says nothing of the others.
+    if request.whole {
+        let removed = retire::removed(app)?;
+        if ask.deprecate_removed {
+            match &removed {
+                None => notes.push("--deprecate-removed found no git history of plugin.json, so nothing is known as removed"),
+                Some(r) if r.shallow => notes.push("this is a shallow clone, so --deprecate-removed may miss what older commits listed"),
+                Some(_) => {}
+            }
+        }
+        ask.removed = removed.unwrap_or_default().refs;
+    }
+    let retire = Retire::read(client, &index, &owner, &ask).await?;
+    let held = read(client, &index, refs, &owner).await?;
+    let mut desired = BTreeMap::new();
+    for r in refs {
+        let body = app.read_definition(r)?.ok_or_else(|| {
+            KsError::new("KS-WSP-007", format!("{} does not exist", r.path())).with_file(r.path())
+        })?;
+        desired.insert(r.clone(), body);
+    }
+    let facts = Facts {
+        desired,
+        held,
+        live: Live::from_index(&index),
+        externals: app.externals()?,
+        me,
+        owner,
+        last_apply: last_apply(app, &env.name),
+        refused: BTreeMap::new(),
+        retire,
+    };
+    let mut plan = make(client, facts, &request.options, request.verify).await?;
+    plan.warnings.extend(notes.into_iter().map(String::from));
+    Ok(plan)
 }
 
 /// The plan, after the checks only the tenant can answer. What they refuse is

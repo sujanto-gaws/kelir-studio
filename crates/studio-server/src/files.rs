@@ -17,7 +17,7 @@ use crate::feed::{self, Origin};
 
 /// S6: a definition's path, when `key` can be a file name and neither the
 /// folder nor the file is a link out of the app.
-fn confined(studio: &Studio, r: &DefRef) -> Answer<std::path::PathBuf> {
+pub fn confined(studio: &Studio, r: &DefRef) -> Answer<std::path::PathBuf> {
     let refuse = |why: String| {
         refusal(
             StatusCode::FORBIDDEN,

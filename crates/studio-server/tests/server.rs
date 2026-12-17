@@ -73,7 +73,7 @@ impl World {
         let (ready, started) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             tokio::runtime::Runtime::new().unwrap().block_on(async {
-                let server = studio_server::bind(&root, None).await?;
+                let server = studio_server::bind(&root, Default::default()).await?;
                 ready.send((server.port(), server.url())).unwrap();
                 server
                     .run(async {

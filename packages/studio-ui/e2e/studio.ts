@@ -8,7 +8,15 @@ import { fileURLToPath } from 'node:url'
 import { test as base } from '@playwright/test'
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
-export const KELIR = process.env.KELIR ?? join(repo, 'target/debug/kelir')
+export const KELIR = join(repo, 'target/debug/kelir')
+const STUB = join(repo, 'target/debug/kelir-stub')
+/** `TEST_TOKEN` of crates/kelir-stub. */
+export const TOKEN = 'stub-test-token'
+
+async function firstLine(program: ChildProcess): Promise<string> {
+  for await (const line of createInterface({ input: program.stdout! })) return line
+  throw new Error('it ended and said nothing')
+}
 
 /** A copy of the sample app, committed to git. */
 export class App {
@@ -36,13 +44,12 @@ export class App {
     this.write(path, text.replace(from, to))
   }
 
-  async start(): Promise<void> {
-    this.server = spawn(KELIR, ['studio', '--no-open', '--format', 'json'], { cwd: this.root })
-    for await (const line of createInterface({ input: this.server.stdout! })) {
-      this.url = JSON.parse(line).url
-      return
-    }
-    throw new Error('kelir studio did not start')
+  async start(args: string[] = [], vars: NodeJS.ProcessEnv = {}): Promise<void> {
+    this.server = spawn(KELIR, ['studio', '--no-open', '--format', 'json', ...args], {
+      cwd: this.root,
+      env: { ...process.env, ...vars },
+    })
+    this.url = JSON.parse(await firstLine(this.server)).url
   }
 
   async stop(): Promise<void> {
@@ -65,6 +72,23 @@ export const test = base.extend<{ app: App }>({
     await app.start()
     await use(app)
     await app.remove()
+  },
+})
+
+/** An app with an environment `dev`: the stub Kelir and its fixture tenant. */
+export const kelirTest = base.extend<{ app: App }>({
+  // eslint-disable-next-line no-empty-pattern -- Playwright asks for a pattern
+  app: async ({}, use) => {
+    const stub = spawn(STUB)
+    const baseUrl = await firstLine(stub)
+    const app = new App()
+    app.write(
+      'kelir.envs.json',
+      JSON.stringify({ version: 1, environments: { dev: { baseUrl, tenant: 'ACME' } } }),
+    )
+    await use(app)
+    await app.remove()
+    stub.kill()
   },
 })
 

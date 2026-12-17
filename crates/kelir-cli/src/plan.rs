@@ -7,8 +7,8 @@ use std::path::Path;
 use studio_core::index::RemoteIndex;
 use studio_core::model::{DefRef, Kind};
 use studio_core::plan::file::{self, Header};
-use studio_core::plan::retire::{self, Ask, Retire};
-use studio_core::plan::{self, Action, Facts, Live, Me, Owner, Plan, PlanOptions, Verb};
+use studio_core::plan::retire::{Ask, Retire};
+use studio_core::plan::{self, Action, Facts, Live, Me, Owner, Plan, PlanOptions, Request, Verb};
 use studio_core::validate as validation;
 use studio_core::workspace::App;
 use studio_core::{KsError, Result};
@@ -108,8 +108,26 @@ pub async fn fresh(
         plan::require_dry_run(&target.client).await?;
     }
     let me = Me::load(&target.client).await?;
-    let plan = make(app, target, &refs, me.clone(), flags, to_publish).await?;
+    let request = Request {
+        whole: flags.scope.only.is_empty(),
+        refs,
+        deprecate_removed: flags.scope.deprecate_removed,
+        deprecate_superseded: flags.scope.deprecate_superseded,
+        options: PlanOptions {
+            adopt: flags.scope.adopt,
+            replace_drifted: flags.scope.replace_drifted,
+            replace_drafts: flags.replace_drafts,
+            to_publish,
+        },
+        verify: flags.verify,
+    };
+    let plan = plan::of_app(app, &target.client, &target.env, me.clone(), &request).await?;
     Ok((plan, me))
+}
+
+fn header(app: &App, target: &Target, account: String) -> Result<Header> {
+    let cli = env!("CARGO_PKG_VERSION");
+    Header::now(app, &target.env, &target.version, account, cli)
 }
 
 pub fn print_json(app: &App, target: &Target, plan: &Plan, account: String) -> Result<()> {
@@ -133,82 +151,6 @@ fn scope(app: &App, only: &[String]) -> Result<Vec<DefRef>> {
         .with_hint("a plan covers what plugin.json's `definitions` lists"));
     }
     Ok(picked.into_iter().collect())
-}
-
-fn header(app: &App, target: &Target, account: String) -> Result<Header> {
-    Ok(Header {
-        created_at: file::now(),
-        cli: env!("CARGO_PKG_VERSION"),
-        plugin_id: app.plugin_id()?.to_string(),
-        version: app.version().map(str::to_string),
-        commit: file::commit(&app.root),
-        env: target.env.clone(),
-        kelir_version: target.version.version.to_string(),
-        account,
-        workspace_digest: file::workspace_digest(app)?,
-    })
-}
-
-async fn make(
-    app: &App,
-    target: &Target,
-    refs: &[DefRef],
-    me: Me,
-    flags: &PlanFlags,
-    to_publish: bool,
-) -> Result<Plan> {
-    let index = RemoteIndex::load(&target.client).await?;
-    let owner = Owner::find(&target.client, &me, target.env.account.as_deref()).await?;
-    let mut ask = Ask {
-        deprecate_removed: flags.scope.deprecate_removed,
-        ..Ask::default()
-    };
-    if flags.scope.deprecate_superseded {
-        let workflows = refs.iter().filter(|r| r.kind == Kind::Workflow);
-        ask.superseded = workflows.cloned().collect();
-    }
-    let mut notes = Vec::new();
-    // A plan of selected definitions says nothing of the others.
-    if flags.scope.only.is_empty() {
-        let removed = retire::removed(app)?;
-        if ask.deprecate_removed {
-            match &removed {
-                None => notes.push("--deprecate-removed found no git history of plugin.json, so nothing is known as removed"),
-                Some(r) if r.shallow => notes.push("this is a shallow clone, so --deprecate-removed may miss what older commits listed"),
-                Some(_) => {}
-            }
-        }
-        ask.removed = removed.unwrap_or_default().refs;
-    }
-    let retire = Retire::read(&target.client, &index, &owner, &ask).await?;
-    let held = plan::read(&target.client, &index, refs, &owner).await?;
-    let mut desired = BTreeMap::new();
-    for r in refs {
-        let body = app.read_definition(r)?.ok_or_else(|| {
-            KsError::new("KS-WSP-007", format!("{} does not exist", r.path())).with_file(r.path())
-        })?;
-        desired.insert(r.clone(), body);
-    }
-    let facts = Facts {
-        desired,
-        held,
-        live: Live::from_index(&index),
-        externals: app.externals()?,
-        me,
-        owner,
-        last_apply: plan::last_apply(app, &target.env.name),
-        refused: BTreeMap::new(),
-        retire,
-    };
-    let opts = PlanOptions {
-        adopt: flags.scope.adopt,
-        replace_drifted: flags.scope.replace_drifted,
-        replace_drafts: flags.replace_drafts,
-        to_publish,
-    };
-    let mut plan = plan::make(&target.client, facts, &opts, flags.verify).await?;
-    plan.warnings.extend(notes.into_iter().map(String::from));
-    Ok(plan)
 }
 
 /// A plan that takes one definition out of use, whether or not the manifest

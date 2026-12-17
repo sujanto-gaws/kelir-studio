@@ -14,7 +14,7 @@ use studio_core::model::{DefRef, Kind};
 use studio_core::workspace::MANIFEST;
 use studio_core::{KARF_VERSION, KsError, canonical, envs, git, kelir_rules, validate};
 
-use crate::{Studio, feed, files};
+use crate::{Studio, feed, files, remote};
 
 pub type Answer<T> = Result<T, Refusal>;
 
@@ -54,6 +54,10 @@ pub fn routes() -> Router<Arc<Studio>> {
             get(definition).put(save).delete(delete),
         )
         .route("/events", get(feed::events))
+        .route("/envs/{env}/whoami", get(remote::whoami))
+        .route("/envs/{env}/diff/{kind}/{key}", get(remote::diff))
+        .route("/envs/{env}/plan", get(remote::plan))
+        .route("/envs/{env}/roles", get(remote::roles))
         .route("/validate", post(validate_app))
         .route("/validate/body", post(validate_body))
 }
@@ -151,6 +155,7 @@ async fn app(State(studio): State<Arc<Studio>>) -> Answer<Json<Value>> {
             "cliVersion": env!("CARGO_PKG_VERSION"),
             "kelirSchemaVersion": kelir_rules::schema_version(),
             "envs": [],
+            "env": studio.env,
         });
         match files::open(studio) {
             Ok(app) => out["manifest"] = app.manifest(),

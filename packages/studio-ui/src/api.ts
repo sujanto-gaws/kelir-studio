@@ -1,4 +1,16 @@
-import type { AppInfo, Definition, Disk, KsError, Ref, Report, Row } from './types'
+import type {
+  AppInfo,
+  Definition,
+  Disk,
+  KsError,
+  Plan,
+  Ref,
+  Remote,
+  Report,
+  Role,
+  Row,
+  Who,
+} from './types'
 
 const BASE = '/_studio/api/v1'
 
@@ -76,5 +88,11 @@ export const api = {
     call<void>('DELETE', at(r), { baseDigest, tab: TAB }),
   /** The report as if the file held `text`. */
   check: (r: Ref, text: string) => call<Report>('POST', '/validate/body', { ...refOf(r), text }),
+  // What a Kelir holds: read only, and only once an environment is chosen.
+  whoami: (env: string) => call<Who>('GET', `/envs/${env}/whoami`),
+  roles: (env: string) => call<Role[]>('GET', `/envs/${env}/roles`),
+  plan: (env: string) => call<Plan>('GET', `/envs/${env}/plan`),
+  remote: (env: string, r: Ref) =>
+    call<Remote>('GET', `/envs/${env}/diff/${r.kind}/${encodeURIComponent(r.key)}`),
   validate: () => call<Report>('POST', '/validate'),
 }

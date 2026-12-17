@@ -334,6 +334,7 @@ R-31 and R-32 are proposed into PMS 1.1.0 with K7, because PMS 1.0.0 leaves both
 | `KS-ENV-002` | R-28 | Secret-like property in the environments file |
 | `KS-PULL-004` | R-3 | Remote key cannot be a portable file name |
 | `KS-PULL-009` | R-17, R-21, R-24 | Remote definition sets a reference with no portable key |
+| `KS-VAL-100` | §5 | Kelir's own rules refuse the definition; `kelirCode` names the rule |
 | `KS-VAL-101` / `102` | R-16 / R-18 | Body key differs from the definition key |
 | `KS-VAL-120` | R-20 | Tenant-specific user assignment |
 | `KS-VAL-130` | R-23 | Not exactly one unconditional binding, or it is not the lowest priority number |

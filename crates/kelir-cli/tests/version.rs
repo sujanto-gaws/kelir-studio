@@ -13,8 +13,9 @@ fn kelir_version_names_the_cli_the_format_and_the_kelir_range() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim_end(),
         format!(
-            "kelir {}\nKARF 1.0.0-draft\nKelir >=1.0.0 <2.0.0",
-            env!("CARGO_PKG_VERSION")
+            "kelir {}\nKARF 1.0.0-draft\nKelir >=1.0.0 <2.0.0\nkelir-schema {}",
+            env!("CARGO_PKG_VERSION"),
+            studio_core::kelir_rules::schema_version()
         )
     );
 }

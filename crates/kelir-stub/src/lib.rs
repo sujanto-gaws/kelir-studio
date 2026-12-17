@@ -58,8 +58,14 @@ impl State {
                 "definition": {
                     "formId": "purchase_requisition", "version": "2.0.1", "title": "Purchase Requisition",
                     "components": [
-                        { "key": "description", "type": "textarea", "label": "What do you need?" },
-                        { "key": "items", "type": "datagrid", "label": label }
+                        { "id": "description", "role": "data", "type": "textarea", "key": "description",
+                          "label": "What do you need?", "validation": { "type": "string" } },
+                        { "id": "items", "role": "data", "type": "datagrid", "key": "items",
+                          "validation": { "type": "array" },
+                          "components": [
+                              { "id": "item", "role": "data", "type": "textfield", "key": "item",
+                                "label": "Item", "validation": { "type": "string" } } ],
+                          "label": label }
                     ]
                 },
                 "publishedAt": null, "publishedBy": null,
@@ -74,7 +80,11 @@ impl State {
         s.workflows = vec![json!({
             "id": "w-1", "workflowKey": "pr_approval", "name": "PR approval", "description": null,
             "version": 1, "jwssVersion": "1.0.0", "status": "ACTIVE", "initialState": "DRAFT",
-            "definition": { "workflowKey": "pr_approval", "version": "1.0.0", "states": [ { "code": "DRAFT" } ] },
+            "definition": { "workflowKey": "pr_approval", "name": "PR approval", "version": "1.0.0", "initialState": "DRAFT",
+                "states": [
+                    { "code": "DRAFT", "name": "Draft", "mapsToDocumentStatus": "DRAFT" },
+                    { "code": "DONE", "name": "Done", "mapsToDocumentStatus": "COMPLETED", "isFinal": true } ],
+                "transitions": [ { "from": "DRAFT", "to": "DONE", "action": "SUBMIT", "allowedBy": "OWNER" } ] },
             "publishedAt": null, "publishedBy": null,
             "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z"
         })];

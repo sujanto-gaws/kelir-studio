@@ -463,7 +463,7 @@ fn a_pulled_app_validates_offline() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("not checked until Kelir's kelir-schema (K1)"),
+        stdout.contains("not checked offline: dtds, pms-1.1.0, role liveness"),
         "{stdout}"
     );
 
@@ -472,7 +472,7 @@ fn a_pulled_app_validates_offline() {
     assert_eq!(report["schema"], "kelir-studio/validate@1");
     assert_eq!(report["ok"], true);
     assert_eq!(report["counts"], json!({ "error": 0, "warning": 0 }));
-    assert_eq!(report["deferred"][0], "jfss");
+    assert_eq!(report["deferred"][0], "dtds");
 }
 
 #[test]
@@ -525,6 +525,34 @@ fn validate_reports_errors_with_exit_2_and_strict_fails_warnings() {
         "{}",
         text(&out.stdout)
     );
+}
+
+#[test]
+fn validate_names_kelirs_own_rule_code() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let edited = w
+        .file("workflows/pr_approval.json")
+        .replace("\"OWNER\"", "\"nobody\"");
+    fs::write(w.app.path().join("workflows/pr_approval.json"), edited).unwrap();
+
+    let out = w.run(&["validate"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains(
+            "error[KS-VAL-100]: workflows/pr_approval.json#/definition/transitions/0/allowedBy: "
+        ),
+        "{stdout}"
+    );
+    assert!(stdout.contains(" (INVALID_DEFINITION)\n"), "{stdout}");
+
+    let out = w.run(&["validate", "--format", "json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let v = &report["violations"][0];
+    assert_eq!(v["code"], "KS-VAL-100");
+    assert_eq!(v["kelirCode"], "INVALID_DEFINITION");
+    assert_eq!(v["pointer"], "/definition/transitions/0/allowedBy");
 }
 
 #[test]

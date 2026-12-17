@@ -401,7 +401,10 @@ fn a_plan_file_cannot_make_apply_do_anything_but_draft() {
     p["phases"]["apply"] = p["phases"]["publish"].clone();
     let (code, said) = run(&p);
     assert_eq!(code, Some(3));
-    assert!(said.contains("apply writes only drafts"), "{said}");
+    assert!(
+        said.contains("apply phase, which writes only drafts"),
+        "{said}"
+    );
 
     let mut p = plan.clone();
     p["phases"]["apply"][0]["pin"]["id"] = json!("../../document-types/t-1");

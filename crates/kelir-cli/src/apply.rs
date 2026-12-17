@@ -1,4 +1,5 @@
-//! `kelir apply` (CLI Specification §4.4): stages drafts, and only drafts.
+//! `kelir apply` stages drafts, and only drafts; `kelir publish` makes a plan
+//! live (CLI Specification §4.4). One flow, two phases.
 
 use std::fs;
 use std::io::IsTerminal;
@@ -8,9 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use studio_core::envs;
-use studio_core::exec::{self, Report};
+use studio_core::exec::{self, Done, Phase, Report};
+use studio_core::model::DefRef;
 use studio_core::plan::file::Saved;
-use studio_core::plan::{self, Me, Plan};
+use studio_core::plan::{self, Me, Plan, Verb};
 use studio_core::validate as validation;
 use studio_core::workspace::App;
 use studio_core::{KsError, Result};
@@ -22,6 +24,7 @@ use crate::{
 };
 
 pub struct Args<'a> {
+    pub phase: Phase,
     pub plan: Option<&'a Path>,
     pub flags: &'a PlanFlags,
     pub auto_approve: bool,
@@ -39,42 +42,59 @@ pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
     if !args.auto_approve && !can_ask {
         return Err(KsError::new(
             "KS-USAGE-007",
-            "`kelir apply` asks before it writes, and cannot ask here",
+            format!(
+                "`kelir {}` asks before it writes, and cannot ask here",
+                args.phase.name()
+            ),
         )
         .with_hint("pass --auto-approve to write without asking"));
     }
-    let (target, plan, account) = match args.plan {
-        Some(path) => saved(cli, &app, path, args.max_plan_age).await?,
+    let publishing = args.phase == Phase::Publish;
+    let (target, mut plan, me) = match args.plan {
+        Some(path) => saved(cli, &app, path, args).await?,
         None => {
             let (target, _) = authenticated(cli, Some(&app)).await?;
-            let (plan, account) = fresh(&app, &target, args.flags).await?;
-            (target, plan, account)
+            let (plan, me) = fresh(&app, &target, args.flags, publishing).await?;
+            (target, plan, me)
         }
     };
+    if publishing
+        && let Some(account) = target.env.account.as_ref().filter(|a| **a != me.username)
+        && plan.publish.iter().any(|a| a.verb == Verb::GoLive)
+    {
+        plan.warnings.push(format!(
+            "this publishes as {}, and the environment names {account}: later plans will call it drifted",
+            me.username
+        ));
+    }
     if cli.format == Format::Text {
         print_text(cli, &app, &target, &plan)?;
     }
     if !plan.blocked.is_empty() {
         if cli.format == Format::Json {
-            print_json(&app, &target, &plan, account)?;
+            print_json(&app, &target, &plan, me.username)?;
         }
         return Ok(4);
     }
-    if !plan.apply.is_empty() && !args.auto_approve && !confirm(&target, plan.apply.len())? {
+    if publishing && args.plan.is_none() && !plan.apply.is_empty() {
+        let staged: Vec<String> = plan.apply.iter().map(|a| a.r.to_string()).collect();
+        return Err(KsError::new(
+            "KS-EXEC-305",
+            format!("not staged yet: {}", staged.join(", ")),
+        )
+        .with_hint("run `kelir apply` first; nothing was written"));
+    }
+    let writes = args.phase.actions(&plan).len();
+    if writes > 0 && !args.auto_approve && !confirm(&target, args.phase, writes)? {
         eprintln!("Not confirmed. Nothing was written.");
         return Ok(1);
     }
-    run(cli, &app, &target, &plan).await
+    run(cli, &app, &target, &plan, args.phase).await
 }
 
 /// A saved plan, held against this workspace, this environment and this
 /// account before anything is written. It is not planned again.
-async fn saved(
-    cli: &Cli,
-    app: &App,
-    path: &Path,
-    max_age: Duration,
-) -> Result<(Target, Plan, String)> {
+async fn saved(cli: &Cli, app: &App, path: &Path, args: &Args<'_>) -> Result<(Target, Plan, Me)> {
     let bytes = fs::read(path).map_err(|e| {
         KsError::new(
             "KS-USAGE-011",
@@ -84,17 +104,25 @@ async fn saved(
     let saved = Saved::parse(&bytes)?;
     let name = cli.env.clone().unwrap_or_else(|| saved.env.clone());
     let root = app.root.canonicalize().unwrap_or_else(|_| app.root.clone());
-    saved.check(app, &envs::load(&root, &name)?, max_age)?;
+    saved.check(app, &envs::load(&root, &name)?, args.max_plan_age)?;
     let (target, _) = authenticated_to(cli, Some(app), &name).await?;
     // Someone else may have made the plan, so their grants say nothing here.
     let me = Me::load(&target.client).await?;
     let mut plan = saved.plan;
-    plan.blocked.extend(plan::missing_to_apply(&plan, &me));
-    Ok((target, plan, me.username))
+    let missing = match args.phase {
+        Phase::Apply => plan::missing_to_apply(&plan, &me),
+        Phase::Publish => plan::missing_to_publish(&plan, &me),
+    };
+    plan.blocked.extend(missing);
+    Ok((target, plan, me))
 }
 
-fn confirm(target: &Target, writes: usize) -> Result<bool> {
+fn confirm(target: &Target, phase: Phase, writes: usize) -> Result<bool> {
     let env = &target.env;
+    let (verb, effect) = match phase {
+        Phase::Apply => ("stage", ""),
+        Phase::Publish => ("publish", " Users see it at once."),
+    };
     let what = format!(
         "{writes} change{} on {}",
         if writes == 1 { "" } else { "s" },
@@ -102,17 +130,21 @@ fn confirm(target: &Target, writes: usize) -> Result<bool> {
     );
     if env.protected {
         let answer = prompt(&format!(
-            "{} is protected. Type its name to stage {what}: ",
+            "{} is protected.{effect} Type its name to {verb} {what}: ",
             env.name
         ))?;
         Ok(answer == env.name)
     } else {
-        let answer = prompt(&format!("Stage {what}? [y/N] "))?;
+        let verb = match phase {
+            Phase::Apply => "Stage",
+            Phase::Publish => "Publish",
+        };
+        let answer = prompt(&format!("{verb} {what}?{effect} [y/N] "))?;
         Ok(matches!(answer.to_lowercase().as_str(), "y" | "yes"))
     }
 }
 
-async fn run(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<u8> {
+async fn run(cli: &Cli, app: &App, target: &Target, plan: &Plan, phase: Phase) -> Result<u8> {
     let stop = Arc::new(AtomicBool::new(false));
     let seen = stop.clone();
     // The first Ctrl-C lets the write under way finish, so the report is
@@ -126,15 +158,15 @@ async fn run(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<u8> {
         }
     });
     let progress = cli.format == Format::Text && !cli.quiet;
-    let report = exec::apply(&target.client, app, plan, &stop, |d| {
+    let report = exec::run(&target.client, app, plan, phase, &stop, |d| {
         if progress {
             eprintln!(
-                "  {:>2}  {:<12}  {} {}  draft {}",
+                "  {:>2}  {:<12}  {} {}{}",
                 d.seq,
                 d.verb.name(),
                 d.r.kind,
                 d.r.key,
-                d.r.kind.revision_label(d.revision)
+                revision(phase, d)
             );
         }
     })
@@ -152,6 +184,17 @@ async fn run(cli: &Cli, app: &App, target: &Target, plan: &Plan) -> Result<u8> {
     })
 }
 
+/// `  draft r6`, `  r6`, or nothing for a kind without revisions.
+fn revision(phase: Phase, d: &Done) -> String {
+    let draft = match phase {
+        Phase::Apply => "draft ",
+        Phase::Publish => "",
+    };
+    d.revision.map_or(String::new(), |r| {
+        format!("  {draft}{}", d.r.kind.revision_label(r))
+    })
+}
+
 fn print_report(cli: &Cli, target: &Target, report: &Report) {
     for w in &report.warnings {
         eprintln!("warning: {w}");
@@ -161,44 +204,57 @@ fn print_report(cli: &Cli, target: &Target, report: &Report) {
     }
     let env = &target.env.name;
     let done = report.done.len();
+    let publishing = report.phase == Phase::Publish;
+    let s = if done == 1 { "" } else { "s" };
     if report.failed.is_none() && !report.interrupted {
         if cli.quiet {
         } else if done == 0 {
-            println!("Nothing to stage on {env}.");
+            let verb = if publishing { "publish" } else { "stage" };
+            println!("Nothing to {verb} on {env}.");
+        } else if publishing {
+            println!("Published {done} change{s} on {env}.");
         } else {
-            println!(
-                "Staged {done} draft{} on {env}. Nothing is live until it is published.",
-                if done == 1 { "" } else { "s" }
-            );
+            println!("Staged {done} draft{s} on {env}. Nothing is live until it is published.");
         }
         return;
     }
     println!(
-        "\n{} on {env}; nothing live has changed.",
+        "\n{} on {env}; {}.",
         if report.interrupted {
             "Interrupted"
         } else {
             "Stopped"
+        },
+        if !publishing || done == 0 {
+            "nothing live has changed".to_string()
+        } else {
+            format!("{done} change{s} went live")
         }
     );
+    // A document type and its numbering rule are two writes under one name.
+    let name = |verb: Verb, r: &DefRef| match verb {
+        Verb::Numbering => format!("{r} (numbering)"),
+        _ => r.to_string(),
+    };
     for d in &report.done {
         println!(
-            "  done         {}  draft {}",
-            d.r,
-            d.r.kind.revision_label(d.revision)
+            "  done         {}{}",
+            name(d.verb, &d.r),
+            revision(report.phase, d)
         );
     }
     if let Some((a, _)) = &report.failed {
-        println!("  failed       {}", a.r);
+        println!("  failed       {}", name(a.verb, &a.r));
     }
     for a in &report.not_started {
-        println!("  not started  {}", a.r);
+        println!("  not started  {}", name(a.verb, &a.r));
     }
     // A stale plan says itself what to do.
-    let stale = matches!(&report.failed, Some((_, e)) if e.code == "KS-EXEC-301");
+    let stale = matches!(&report.failed, Some((_, e)) if ["KS-EXEC-301", "KS-EXEC-305"].contains(&e.code.as_str()));
     if !stale {
         println!(
-            "Run `kelir apply --env {env}` to carry on: it plans again, and what is done is not written twice."
+            "Run `kelir {} --env {env}` to carry on: it plans again, and what is done is not written twice.",
+            report.phase.name()
         );
     }
 }

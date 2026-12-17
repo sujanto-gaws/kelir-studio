@@ -94,6 +94,9 @@ fn action(a: &Action) -> Value {
     out.insert("detail".into(), json!(a.detail));
     out.insert("changes".into(), json!(a.changes));
     out.insert("after".into(), json!(a.after));
+    if let Some(revision) = a.replaces {
+        out.insert("replaces".into(), json!(revision));
+    }
     Value::Object(out)
 }
 
@@ -202,6 +205,7 @@ struct ActionPart {
     detail: String,
     changes: Vec<Change>,
     after: Vec<usize>,
+    replaces: Option<i64>,
 }
 
 impl From<ActionPart> for Action {
@@ -215,6 +219,7 @@ impl From<ActionPart> for Action {
             detail: a.detail,
             changes: a.changes,
             after: a.after,
+            replaces: a.replaces,
         }
     }
 }

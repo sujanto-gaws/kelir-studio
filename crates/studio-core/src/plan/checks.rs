@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kelir_schema::workflow::domain::graph::{self, AssigneeType, AssignmentRule, Graph};
 use serde_json::{Value, json};
 
-use super::{Action, Blocked, Facts, Me, Pin, Plan, Verb};
+use super::{Action, Blocked, Facts, Me, Pin, Plan, PlanOptions, Verb};
 use crate::error::{KsError, Result};
 use crate::kelir_rules::pointer_of;
 use crate::model::{DefRef, Kind};
@@ -55,9 +55,15 @@ pub fn grant(verb: Verb, kind: Kind) -> &'static str {
 }
 
 /// Runs every check on what `plan` would write.
-pub async fn run(client: &Client, plan: &Plan, facts: &Facts, verify: bool) -> Result<Findings> {
+pub async fn run(
+    client: &Client,
+    plan: &Plan,
+    facts: &Facts,
+    opts: &PlanOptions,
+    verify: bool,
+) -> Result<Findings> {
     let mut found = Findings::default();
-    grants(plan, facts, &mut found);
+    grants(plan, facts, opts, &mut found);
     let workflows: BTreeSet<&DefRef> = plan
         .actions()
         .map(|a| &a.r)
@@ -99,7 +105,16 @@ fn missing<'a>(
 
 /// What keeps `me` from applying: a block per definition and grant.
 pub fn missing_to_apply(plan: &Plan, me: &Me) -> Vec<Blocked> {
-    missing(&plan.apply, me)
+    missing_grants(&plan.apply, me)
+}
+
+/// What keeps `me` from publishing.
+pub fn missing_to_publish(plan: &Plan, me: &Me) -> Vec<Blocked> {
+    missing_grants(&plan.publish, me)
+}
+
+fn missing_grants(actions: &[Action], me: &Me) -> Vec<Blocked> {
+    missing(actions, me)
         .into_iter()
         .map(|((r, grant), verbs)| Blocked {
             r#ref: r.clone(),
@@ -117,10 +132,18 @@ pub fn missing_to_apply(plan: &Plan, me: &Me) -> Vec<Blocked> {
 }
 
 /// Going live may be someone else's job, so what `publish` needs and this
-/// account lacks is a warning here.
-fn grants(plan: &Plan, facts: &Facts, found: &mut Findings) {
-    for b in missing_to_apply(plan, &facts.me) {
+/// account lacks is a warning, except in a plan made to publish.
+fn grants(plan: &Plan, facts: &Facts, opts: &PlanOptions, found: &mut Findings) {
+    let blocks = if opts.to_publish {
+        missing_to_publish(plan, &facts.me)
+    } else {
+        missing_to_apply(plan, &facts.me)
+    };
+    for b in blocks {
         found.refused.entry(b.r#ref.clone()).or_default().push(b);
+    }
+    if opts.to_publish {
+        return;
     }
     let publish: BTreeSet<String> = missing(&plan.publish, &facts.me)
         .into_keys()

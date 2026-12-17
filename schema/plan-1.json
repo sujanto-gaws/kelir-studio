@@ -87,7 +87,8 @@
         "desiredDigest": { "description": "The digest of the definition's canonical file.", "$ref": "#/$defs/digest" },
         "detail": { "type": "string" },
         "changes": { "type": "array", "items": { "$ref": "#/$defs/change" } },
-        "after": { "description": "The `seq` of each action that must finish first.", "type": "array", "items": { "type": "integer", "minimum": 1 } }
+        "after": { "description": "The `seq` of each action that must finish first.", "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "replaces": { "description": "For a `go-live`, the live revision it takes over from; absent when nothing is live.", "type": "integer" }
       }
     },
     "pin": {

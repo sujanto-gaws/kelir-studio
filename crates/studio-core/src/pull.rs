@@ -12,6 +12,7 @@ use crate::canonical;
 use crate::error::{KsError, Result};
 use crate::index::RemoteIndex;
 use crate::model::{DefRef, Kind};
+use crate::normalise;
 use crate::read::{self, RemoteState};
 use crate::remote::Client;
 use crate::workspace::{App, WriteOutcome};
@@ -186,7 +187,10 @@ pub async fn pull(
                 // An existing file keeps its member order, so a pull changes
                 // only what changed. One that cannot be read is replaced.
                 let body = match app.read_definition(&r) {
-                    Ok(Some(file)) => canonical::in_order_of(&body, &file),
+                    Ok(Some(file)) => {
+                        let body = normalise::bindings_in_order_of(r.kind, &body, &file);
+                        canonical::in_order_of(&body, &file)
+                    }
                     _ => body,
                 };
                 let outcome = match app.write_definition(&r, &body, opts.dry_run)? {

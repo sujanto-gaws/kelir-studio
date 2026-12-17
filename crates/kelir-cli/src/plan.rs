@@ -7,7 +7,7 @@ use std::path::Path;
 use studio_core::index::RemoteIndex;
 use studio_core::model::{DefRef, Kind};
 use studio_core::plan::file::{self, Header};
-use studio_core::plan::{self, Action, Facts, Live, Me, Plan, PlanOptions};
+use studio_core::plan::{self, Action, Facts, Live, Me, Owner, Plan, PlanOptions};
 use studio_core::validate as validation;
 use studio_core::workspace::App;
 use studio_core::{KsError, Result};
@@ -137,7 +137,8 @@ async fn make(
     flags: &PlanFlags,
 ) -> Result<Plan> {
     let index = RemoteIndex::load(&target.client).await?;
-    let held = plan::read(&target.client, &index, refs, &me).await?;
+    let owner = Owner::find(&target.client, &me, target.env.account.as_deref()).await?;
+    let held = plan::read(&target.client, &index, refs, &owner).await?;
     let mut desired = BTreeMap::new();
     for r in refs {
         let body = app.read_definition(r)?.ok_or_else(|| {
@@ -151,7 +152,7 @@ async fn make(
         live: Live::from_index(&index),
         externals: app.externals()?,
         me,
-        account: target.env.account.clone(),
+        owner,
         last_apply: plan::last_apply(app, &target.env.name),
         refused: BTreeMap::new(),
     };

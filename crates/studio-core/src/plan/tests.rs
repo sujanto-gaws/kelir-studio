@@ -42,7 +42,11 @@ impl World {
                     username: "andi".into(),
                     permissions: BTreeSet::new(),
                 },
-                account: None,
+                owner: Owner {
+                    id: ME.into(),
+                    username: "andi".into(),
+                    ..Owner::default()
+                },
                 last_apply: BTreeMap::new(),
                 refused: BTreeMap::new(),
             },
@@ -82,8 +86,9 @@ impl World {
         self
     }
 
-    fn account(mut self, name: &str) -> World {
-        self.0.account = Some(name.into());
+    /// The environment names the signed-in account.
+    fn named(mut self) -> World {
+        self.0.owner.named = true;
         self
     }
 
@@ -137,7 +142,7 @@ fn a_live_revision_equal_to_the_file_is_a_no_op_whoever_published_it() {
             published_by_us: ours,
             ..Versions::default()
         })
-        .account("andi")
+        .named()
         .plan();
         is_no_op(&plan);
         assert_eq!(plan.warnings, Vec::<String>::new());
@@ -246,7 +251,7 @@ fn a_key_this_account_never_published_is_in_use_until_adopted() {
             draft,
             ..Versions::default()
         })
-        .account("andi");
+        .named();
         let plan = w.plan();
         assert_eq!(codes(&plan), vec!["KS-PLAN-201"]);
         assert!(!plan.has_changes(), "a matching draft does not go live");
@@ -268,7 +273,7 @@ fn drift_blocks_only_where_the_environment_names_the_account() {
             ..Versions::default()
         })
     };
-    let mut w = drifted().account("andi");
+    let mut w = drifted().named();
     assert_eq!(codes(&w.plan()), vec!["KS-PLAN-202"]);
     w.1.replace_drifted = true;
     drafts_then_goes_live(&w.plan(), Verb::Revise);
@@ -279,13 +284,6 @@ fn drift_blocks_only_where_the_environment_names_the_account() {
         plan.warnings[0].contains("drift is not checked"),
         "{:?}",
         plan.warnings
-    );
-
-    let plan = drifted().account("ci").plan();
-    drafts_then_goes_live(&plan, Verb::Revise);
-    assert_eq!(
-        plan.warnings[0],
-        "signed in as andi, and the environment names ci: drift is not checked"
     );
 }
 

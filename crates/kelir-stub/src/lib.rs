@@ -43,7 +43,7 @@ pub struct State {
     pub permissions: Vec<String>,
     pub roles: Vec<String>,
     pub departments: Vec<String>,
-    /// User ids `GET /identity/users/{id}` knows, besides the caller's.
+    /// User ids the users' routes know, `u-<username>`, besides the caller's.
     pub user_ids: Vec<String>,
     /// Whether definition writes know `?dryRun=true`. `v1.0.0` does not, and
     /// there the stub, like it, stores the write.
@@ -270,6 +270,7 @@ fn router(state: Shared) -> Router {
         .route("/deployment", get(deployment))
         .route("/api/docs/openapi.json", get(open_api))
         .route("/api/v1/identity/roles", get(roles))
+        .route("/api/v1/identity/users", get(users))
         .route("/api/v1/identity/users/{id}", get(user))
         .route("/api/v1/organization/departments", get(departments))
         .route("/api/v1/auth/login", post(login))
@@ -646,6 +647,35 @@ async fn roles(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
 async fn departments(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
     let s = s.lock().unwrap();
     codes(&s, &headers, &s.departments, "departmentCode")
+}
+
+async fn users(
+    AxState(s): AxState<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let mut s = s.lock().unwrap();
+    count(&mut s, "GET /identity/users");
+    if !authorised(&s, &headers) {
+        return unauthorised();
+    }
+    let term = q.get("search").cloned().unwrap_or_default().to_lowercase();
+    let data: Vec<Value> = s
+        .user_ids
+        .iter()
+        .map(|id| json!({ "id": id, "username": id.trim_start_matches("u-") }))
+        .filter(|u| {
+            u["username"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(&term)
+        })
+        .collect();
+    let total = data.len();
+    axum::Json(json!({ "success": true, "data": data,
+                       "meta": { "page": 1, "pageSize": 100, "total": total } }))
+    .into_response()
 }
 
 async fn user(AxState(s): AxState<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Response {

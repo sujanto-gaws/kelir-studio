@@ -76,6 +76,64 @@ impl Me {
     }
 }
 
+/// The account whose published revisions make a key the app's, and whose live
+/// revision has not drifted (System Design §8.4): the one the environment
+/// names, so that another account may draft.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Owner {
+    pub id: String,
+    pub username: String,
+    /// Whether the environment names it. Without that, drift is not checked.
+    pub named: bool,
+    /// Why this is the signed-in account although the environment names another.
+    pub note: Option<String>,
+}
+
+impl Owner {
+    pub async fn find(client: &Client, me: &Me, account: Option<&str>) -> Result<Owner> {
+        const GRANT: &str = "identity:user:read";
+        let named = |id: &str, username: &str| Owner {
+            id: id.into(),
+            username: username.into(),
+            named: true,
+            note: None,
+        };
+        let instead = |note: Option<String>| Owner {
+            id: me.id.clone(),
+            username: me.username.clone(),
+            named: false,
+            note,
+        };
+        let Some(account) = account else {
+            return Ok(instead(None));
+        };
+        if account == me.username {
+            return Ok(named(&me.id, account));
+        }
+        let why = if me.permissions.contains(GRANT) {
+            let search: String = url::form_urlencoded::byte_serialize(account.as_bytes()).collect();
+            // The search also matches other names that contain this one.
+            let found = client
+                .list_all(&format!("/identity/users?search={search}"))
+                .await?;
+            let id = found
+                .iter()
+                .find(|u| u.get("username").and_then(Value::as_str) == Some(account))
+                .and_then(|u| text(u, "id"));
+            if let Some(id) = id {
+                return Ok(named(&id, account));
+            }
+            "which is no user there".to_string()
+        } else {
+            format!("and {} does not hold `{GRANT}` to look it up", me.username)
+        };
+        Ok(instead(Some(format!(
+            "the environment names {account}, {why}: ownership goes by {}, and drift is not checked",
+            me.username
+        ))))
+    }
+}
+
 /// One revision of a form or workflow, as a file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Revision {
@@ -98,7 +156,7 @@ pub struct Versions {
     pub retired: Option<Revision>,
     /// Drafts newer than `live` and older than `draft`.
     pub older_drafts: usize,
-    /// Whether the signed-in account published any revision of this key.
+    /// Whether the [`Owner`] published any revision of this key.
     pub published_by_us: bool,
 }
 
@@ -146,8 +204,7 @@ pub struct Facts {
     pub live: Live,
     pub externals: BTreeSet<DefRef>,
     pub me: Me,
-    /// The environment's `account`.
-    pub account: Option<String>,
+    pub owner: Owner,
     /// Digests of what the last apply here wrote (a local hint, System Design §8.4).
     pub last_apply: BTreeMap<DefRef, String>,
     /// What the tenant checks refuse, found on a first pass ([`make`]).
@@ -339,11 +396,11 @@ pub async fn read(
     client: &Client,
     index: &RemoteIndex,
     refs: &[DefRef],
-    me: &Me,
+    owner: &Owner,
 ) -> Result<BTreeMap<DefRef, Held>> {
     stream::iter(refs.iter().cloned())
         .map(|r| async move {
-            let held = read_one(client, index, &r, me).await?;
+            let held = read_one(client, index, &r, owner).await?;
             Ok::<_, KsError>((r, held))
         })
         .buffered(PARALLEL_READS)
@@ -351,12 +408,12 @@ pub async fn read(
         .await
 }
 
-async fn read_one(client: &Client, index: &RemoteIndex, r: &DefRef, me: &Me) -> Result<Held> {
+async fn read_one(client: &Client, index: &RemoteIndex, r: &DefRef, owner: &Owner) -> Result<Held> {
     let Some(latest) = index.latest(r) else {
         return Ok(Held::Nothing);
     };
     let held = if r.kind.is_versioned() {
-        read_versioned(client, index, r, latest, me).await
+        read_versioned(client, index, r, latest, owner).await
     } else {
         read_in_place(client, index, r, latest).await
     };
@@ -372,7 +429,7 @@ async fn read_versioned(
     index: &RemoteIndex,
     r: &DefRef,
     latest: &Row,
-    me: &Me,
+    owner: &Owner,
 ) -> Result<Held> {
     let live_row = index.latest_live(r);
     let draft_row = index.draft_after_live(r);
@@ -397,7 +454,7 @@ async fn read_versioned(
                 && Some(&row.id) != draft_row.map(|d| &d.id)
         })
         .count();
-    let ours = |by: &Option<String>| by.as_deref() == Some(me.id.as_str());
+    let ours = |by: &Option<String>| by.as_deref() == Some(owner.id.as_str());
     let mut published_by_us = live.as_ref().is_some_and(|l| ours(&l.published_by));
     if live.is_some() && !published_by_us {
         for row in index.rows(r) {
@@ -494,18 +551,7 @@ pub async fn make(
 /// System Design §8.2.
 pub fn build(facts: &Facts, opts: &PlanOptions) -> Plan {
     let mut plan = Plan::default();
-    let drift_checked = facts
-        .account
-        .as_ref()
-        .is_some_and(|a| *a == facts.me.username);
-    if let Some(account) = &facts.account
-        && !drift_checked
-    {
-        plan.warnings.push(format!(
-            "signed in as {}, and the environment names {account}: drift is not checked",
-            facts.me.username
-        ));
-    }
+    plan.warnings.extend(facts.owner.note.clone());
 
     // Forms and workflows: what apply drafts and what then goes live.
     let mut go_live: Vec<Action> = Vec::new();
@@ -513,16 +559,7 @@ pub fn build(facts: &Facts, opts: &PlanOptions) -> Plan {
         for (r, desired) in facts.desired.iter().filter(|(r, _)| r.kind == kind) {
             match &facts.held[r] {
                 Held::Unreadable(e) => block_error(&mut plan, r, e),
-                held => versioned(
-                    facts,
-                    opts,
-                    drift_checked,
-                    r,
-                    desired,
-                    held,
-                    &mut plan,
-                    &mut go_live,
-                ),
+                held => versioned(facts, opts, r, desired, held, &mut plan, &mut go_live),
             }
         }
     }
@@ -569,7 +606,6 @@ fn pin_of(rev: &Revision) -> Option<Pin> {
 fn versioned(
     facts: &Facts,
     opts: &PlanOptions,
-    drift_checked: bool,
     r: &DefRef,
     desired: &Value,
     held: &Held,
@@ -602,15 +638,15 @@ fn versioned(
                 format!(
                     "key in use: {} is live, and {} has published no revision of it",
                     label(l),
-                    facts.me.username
+                    facts.owner.username
                 ),
                 Some("pass --adopt if this app should own it"),
             );
             return;
         }
-        let others = l.published_by.as_deref() != Some(facts.me.id.as_str());
+        let others = l.published_by.as_deref() != Some(facts.owner.id.as_str());
         if published_by_us && others {
-            if !drift_checked {
+            if !facts.owner.named {
                 plan.warnings.push(format!(
                     "{r}: someone else published live {}; drift is not checked without the environment's `account`",
                     label(l)

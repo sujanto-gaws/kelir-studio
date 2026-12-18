@@ -2,8 +2,8 @@
 import { onMounted, ref } from 'vue'
 
 import { api, ApiError } from '@/api'
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
 import type { Buffer } from '@/stores/buffers'
 import type { KsError, Remote } from '@/types'
 import CompareView from './CompareView.vue'

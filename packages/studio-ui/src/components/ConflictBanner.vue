@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue'
 
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
+import { Dialog } from '@kelir/builders/ui/dialog'
 import { type Buffer, isDirty, useBuffers } from '@/stores/buffers'
 
 const props = defineProps<{ buffer: Buffer }>()

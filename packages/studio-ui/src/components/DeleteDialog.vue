@@ -2,8 +2,8 @@
 import { ref, watch } from 'vue'
 
 import { api, ApiError } from '@/api'
-import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
+import { Button } from '@kelir/builders/ui/button'
+import { Dialog } from '@kelir/builders/ui/dialog'
 import { isDirty, useBuffers } from '@/stores/buffers'
 import { useWorkspace } from '@/stores/workspace'
 import type { Row } from '@/types'

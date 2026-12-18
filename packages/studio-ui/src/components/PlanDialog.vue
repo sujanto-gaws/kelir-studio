@@ -2,9 +2,9 @@
 import { computed, ref, watch } from 'vue'
 
 import { api, ApiError } from '@/api'
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
+import { Dialog } from '@kelir/builders/ui/dialog'
 import { useBuffers } from '@/stores/buffers'
 import { KIND_LABELS, type KsError, type Plan, type Ref } from '@/types'
 

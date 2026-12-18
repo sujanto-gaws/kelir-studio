@@ -24,7 +24,8 @@ test('an environment is compared with, planned for, and only read', async ({ pag
   )
   await expect(page.getByRole('textbox', { name: 'Yours, in this tab' })).toBeVisible()
   await page.getByRole('button', { name: 'Back to editing' }).click()
-  await expect(page.getByRole('textbox', { name: /as JSON/ })).toBeVisible()
+  // Back to the view it was in: a form opens in the builder.
+  await expect(page.getByRole('button', { name: 'Builder', pressed: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'Plan', exact: true }).click()
   const dialog = page.getByRole('dialog')

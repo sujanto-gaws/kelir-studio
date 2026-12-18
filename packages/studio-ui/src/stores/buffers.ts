@@ -20,9 +20,18 @@ export interface Buffer extends Ref {
   savedAt: number | null
   /** From before the page was reloaded. */
   recovered: boolean
+  view: View
 }
 
-type Kept = Pick<Buffer, 'kind' | 'key' | 'path' | 'text' | 'saved' | 'digest'>
+/** How a tab shows its definition. Kinds Kelir has no builder for have JSON only. */
+export type View = 'builder' | 'preview' | 'json'
+
+export const viewsOf = (kind: string): View[] =>
+  kind === 'form' ? ['builder', 'preview', 'json'] : ['json']
+
+type Kept = Pick<Buffer, 'kind' | 'key' | 'path' | 'text' | 'saved' | 'digest'> & {
+  view?: View
+}
 
 /** The editor holds `\n` only; a save writes `\n` too. */
 const lines = (text: string) => text.replace(/\r\n?/g, '\n')
@@ -56,6 +65,7 @@ export const useBuffers = defineStore('buffers', () => {
       saving: false,
       savedAt: null,
       recovered,
+      view: from.view && viewsOf(from.kind).includes(from.view) ? from.view : viewsOf(from.kind)[0],
     })
     open.value.push(b)
     return b
@@ -91,6 +101,10 @@ export const useBuffers = defineStore('buffers', () => {
     const wasActive = activeId.value === b.id
     Object.assign(b, { kind: to.kind, key: to.key, path: to.path, id: idOf(to) })
     if (wasActive) activeId.value = b.id
+  }
+
+  function setView(b: Buffer, view: View): void {
+    if (viewsOf(b.kind).includes(view)) b.view = view
   }
 
   function edit(b: Buffer, text: string): void {
@@ -196,13 +210,14 @@ export const useBuffers = defineStore('buffers', () => {
 
   function keep(): void {
     if (!restored || !root.value) return
-    const unsaved = dirty.value.map(({ kind, key, path, text, saved, digest }): Kept => ({
+    const unsaved = dirty.value.map(({ kind, key, path, text, saved, digest, view }): Kept => ({
       kind,
       key,
       path,
       text,
       saved,
       digest,
+      view,
     }))
     try {
       if (unsaved.length) {
@@ -231,7 +246,7 @@ export const useBuffers = defineStore('buffers', () => {
     }
   }
 
-  watch(() => dirty.value.map((b) => [b.id, b.text, b.digest]), keep)
+  watch(() => dirty.value.map((b) => [b.id, b.text, b.digest, b.view]), keep)
 
   return {
     open,
@@ -242,6 +257,7 @@ export const useBuffers = defineStore('buffers', () => {
     show,
     close,
     renamed,
+    setView,
     edit,
     discard,
     save,

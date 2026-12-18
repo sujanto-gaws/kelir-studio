@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
+import { Button } from '@kelir/builders/ui/button'
+import { Dialog } from '@kelir/builders/ui/dialog'
 import { type Buffer, isDirty, useBuffers } from '@/stores/buffers'
 
 const props = defineProps<{ buffer: Buffer }>()

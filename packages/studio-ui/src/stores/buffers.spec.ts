@@ -167,6 +167,34 @@ describe('buffers', () => {
     expect(buffers.open.map((o) => o.key)).toEqual(['absence'])
   })
 
+  it('shows a form in the builder, and other kinds as JSON only', async () => {
+    const { buffers, b } = await opened()
+    expect(b.view).toBe('builder')
+    buffers.setView(b, 'json')
+    expect(b.view).toBe('json')
+    await buffers.show({ kind: 'list', key: 'mine' })
+    const list = buffers.active!
+    expect(list.view).toBe('json')
+    buffers.setView(list, 'builder')
+    expect(list.view).toBe('json')
+  })
+
+  it('keeps the view of an unsaved tab through a reload', async () => {
+    const { buffers, b } = await opened()
+    useWorkspace().app = { root: '/app' } as AppInfo
+    buffers.restore()
+    buffers.edit(b, 'changed\n')
+    buffers.setView(b, 'preview')
+    await nextTick()
+    setActivePinia(createPinia())
+    useWorkspace().app = { root: '/app' } as AppInfo
+    const again = useBuffers()
+    again.restore()
+    expect(again.open.map((o) => [o.key, o.view, o.recovered])).toEqual([
+      ['leave', 'preview', true],
+    ])
+  })
+
   it('opens one tab for a key however it is spelled', async () => {
     const { buffers } = await opened()
     await Promise.all([buffers.show(leave), buffers.show({ kind: 'form', key: 'LEAVE' })])

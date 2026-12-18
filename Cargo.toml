@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 # Kelir's own validators (ADR-0004), at a commit that also has K3 and K5. A Kelir
 # tag replaces the `rev`; no studio release is cut from it (plan S-14).
-kelir-schema = { git = "https://github.com/sujanto-gaws/kelir", rev = "81230a8fa10bf823ba1a34939f336def53f804b7" }
+kelir-schema = { git = "https://github.com/sujanto-gaws/kelir", rev = "099095298c62138e9ed83336d1074102342e6e94" }
 
 # For the browser: small before fast. `scripts/wasm.sh` uses it.
 [profile.wasm]

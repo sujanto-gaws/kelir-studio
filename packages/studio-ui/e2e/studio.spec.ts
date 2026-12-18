@@ -209,7 +209,9 @@ test('a key is renamed with what names it, and its tab follows', async ({ page, 
   const nav = page.getByRole('navigation')
   await nav.getByRole('button', { name: /^PR/ }).click()
   await nav.getByRole('button', { name: /^purchase_requisition/ }).click()
-  const editor = page.getByRole('textbox', { name: /as JSON/ })
+  // Named by file: the editor of the tab before may still be on the page.
+  const editorOf = (path: string) => page.getByRole('textbox', { name: `${path} as JSON` })
+  const editor = editorOf('forms/purchase_requisition.json')
   await change(page, editor, '"label": "What do you need?', '"label": "Unsaved')
   await nav.getByRole('button', { name: 'Rename purchase_requisition' }).click()
   const dialog = page.getByRole('dialog')
@@ -235,13 +237,13 @@ test('a key is renamed with what names it, and its tab follows', async ({ page, 
     'aria-selected',
     'true',
   )
-  await expect(editor).toContainText('"formId": "requisition"')
+  await expect(editorOf('forms/requisition.json')).toContainText('"formId": "requisition"')
   await expect(nav.getByRole('button', { name: /^purchase_requisition/ })).toHaveCount(0)
   expect(existsSync(join(app.root, 'forms/purchase_requisition.json'))).toBe(false)
   expect(JSON.parse(app.read('document-types/pr.json')).formKey).toBe('requisition')
   // The other open tab shows what the rename wrote there.
   await page.getByRole('tab', { name: 'PR' }).click()
-  await expect(editor).toContainText('"formKey": "requisition"')
+  await expect(editorOf('document-types/pr.json')).toContainText('"formKey": "requisition"')
   await expect(nav.getByRole('img', { name: 'unsaved' })).toHaveCount(0)
 })
 

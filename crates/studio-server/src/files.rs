@@ -157,6 +157,37 @@ pub fn create(
     Ok(json!({ "kind": r.kind.name(), "key": r.key, "path": r.path(), "body": body }))
 }
 
+/// `POST /definitions/{kind}/{key}/rename`: the file, what refers to it and
+/// the manifest, as `kelir rename` does. Each is read under the lock, so an
+/// edit made outside is kept; the page saves its own first.
+pub fn rename(studio: &Studio, r: &DefRef, new_key: &str, tab: Option<&str>) -> Answer<Value> {
+    let mut seen = feed::lock(studio);
+    let to = DefRef::new(r.kind, new_key);
+    for r in [r, &to] {
+        confined(studio, r)?;
+    }
+    let refused = |e: KsError| match e.code.as_str() {
+        "KS-USAGE-013" => refusal(StatusCode::CONFLICT, e),
+        "KS-USAGE-014" => refusal(StatusCode::NOT_FOUND, e),
+        _ => e.into(),
+    };
+    let mut app = open(studio)?;
+    // S6 for each file it would write: one that refers to it may be a link.
+    let would = edit::rename(&mut app, r, new_key, true).map_err(refused)?;
+    for path in &would.changed {
+        if !workspace::is_inside(&studio.root, &studio.root.join(path)) {
+            let e =
+                KsError::new("KS-SRV-701", format!("{path} leads out of the app")).with_file(path);
+            return Err(refusal(StatusCode::FORBIDDEN, e));
+        }
+    }
+    let done = edit::rename(&mut app, r, new_key, false).map_err(refused)?;
+    feed::look(studio, &mut seen, Origin::Studio(tab));
+    Ok(
+        json!({ "kind": r.kind.name(), "key": done.to.key, "path": done.to.path(), "changed": done.changed }),
+    )
+}
+
 /// `DELETE /definitions/{kind}/{key}`. With no digest, one the manifest lists
 /// that has no file.
 pub fn delete(studio: &Studio, r: &DefRef, base: Option<&str>, tab: Option<&str>) -> Answer<()> {

@@ -149,6 +149,24 @@ describe('buffers', () => {
     expect(isDirty(b)).toBe(false)
   })
 
+  it('follows a definition to its new key, and stays the tab in view', async () => {
+    const { buffers, b } = await opened()
+    buffers.renamed(leave, { kind: 'form', key: 'absence', path: 'forms/absence.json' })
+    expect([b.key, b.path, buffers.activeId]).toEqual([
+      'absence',
+      'forms/absence.json',
+      'form/absence',
+    ])
+    expect(buffers.find(leave)).toBeUndefined()
+    expect(buffers.find({ kind: 'form', key: 'ABSENCE' })).toBe(b)
+    // Another's tab is not touched.
+    buffers.renamed(
+      { kind: 'form', key: 'other' },
+      { kind: 'form', key: 'x', path: 'forms/x.json' },
+    )
+    expect(buffers.open.map((o) => o.key)).toEqual(['absence'])
+  })
+
   it('opens one tab for a key however it is spelled', async () => {
     const { buffers } = await opened()
     await Promise.all([buffers.show(leave), buffers.show({ kind: 'form', key: 'LEAVE' })])

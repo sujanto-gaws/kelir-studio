@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Copy, Plus, Trash2 } from '@lucide/vue'
+import { Copy, Pencil, Plus, Trash2 } from '@lucide/vue'
 import { computed } from 'vue'
 
 import { Badge } from '@/components/ui/badge'
@@ -9,7 +9,12 @@ import { useProblems } from '@/stores/problems'
 import { useWorkspace } from '@/stores/workspace'
 import { idOf, KIND_LABELS, KINDS, type Kind, type Ref, type Row } from '@/types'
 
-const emit = defineEmits<{ open: [r: Ref]; add: [kind: Kind, from?: Row]; remove: [row: Row] }>()
+const emit = defineEmits<{
+  open: [r: Ref]
+  add: [kind: Kind, from?: Row]
+  rename: [row: Row]
+  remove: [row: Row]
+}>()
 
 const workspace = useWorkspace()
 const buffers = useBuffers()
@@ -101,6 +106,16 @@ const faults = (row: Row) => problems.errorsIn.get(row.path) ?? (row.error ? 1 :
               @click="emit('add', kind, row)"
             >
               <Copy class="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              v-if="row.digest !== null"
+              type="button"
+              class="p-1"
+              :aria-label="`Rename ${row.key}`"
+              title="Rename"
+              @click="emit('rename', row)"
+            >
+              <Pencil class="size-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"

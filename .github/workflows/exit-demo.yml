@@ -1,0 +1,75 @@
+name: Exit demo
+
+# Phase 3's exit demo (SRS §9.3): a form and a workflow authored in the browser
+# with Kelir's builders, then published to a real Kelir and pulled back. It
+# builds Kelir's release image, so it runs only when something that can change
+# the outcome changes. The authoring alone runs with CI's browser tests.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/exit-demo.yml
+      - scripts/exit-demo.sh
+      - scripts/builders.sh
+      - scripts/wasm.sh
+      - scripts/lib/**
+      - testdata/apps/procurement/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/*/Cargo.toml
+      - crates/kelir-cli/src/**
+      - crates/studio-core/src/**
+      - crates/studio-rules/**
+      - crates/studio-server/src/**
+      - crates/studio-wasm/src/**
+      - packages/studio-ui/package.json
+      - packages/studio-ui/package-lock.json
+      - packages/studio-ui/vendor/**
+      - packages/studio-ui/src/**
+      - packages/studio-ui/e2e/demo.spec.ts
+      - packages/studio-ui/e2e/studio.ts
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exit-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  exit-demo:
+    name: Exit demo (Kelir pinned)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: packages/studio-ui/package-lock.json
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-ui-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-ui-${{ runner.os }}-
+
+      - name: A browser
+        working-directory: packages/studio-ui
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Author in the browser, publish, and pull back
+        run: scripts/exit-demo.sh

@@ -260,7 +260,7 @@ test('the keyboard opens, moves between tabs and closes', async ({ page, app }) 
     await page.keyboard.type(key)
     await page.keyboard.press('Enter')
   }
-  const tabs = page.getByRole('tab')
+  const tabs = page.getByRole('tablist', { name: 'Open definitions' }).getByRole('tab')
   await expect(tabs).toHaveCount(2)
   await tabs.nth(1).focus()
   await page.keyboard.press('ArrowLeft')

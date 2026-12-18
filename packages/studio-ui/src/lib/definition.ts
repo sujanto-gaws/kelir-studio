@@ -49,6 +49,22 @@ export function writeDefinition(text: string, definition: unknown): string {
   return `${JSON.stringify(body, null, 2)}\n`
 }
 
+/**
+ * As [`writeDefinition`], for a workflow: a name or description the builder
+ * changed is the file's too, as Kelir's editor sends both from one field.
+ */
+export function writeWorkflow(text: string, definition: Record<string, unknown>): string {
+  const body = JSON.parse(text) as Record<string, unknown>
+  const before = (body.definition ?? {}) as Record<string, unknown>
+  for (const field of ['name', 'description']) {
+    if (definition[field] === before[field]) continue
+    if (definition[field] === undefined) delete body[field]
+    else body[field] = definition[field]
+  }
+  body.definition = definition
+  return `${JSON.stringify(body, null, 2)}\n`
+}
+
 /** Whether `definition` is what `text` holds already. */
 export function holds(text: string, definition: unknown): boolean {
   const read = readDefinition(text)

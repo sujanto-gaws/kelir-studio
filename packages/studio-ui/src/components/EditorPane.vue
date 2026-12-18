@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, ref, useTemplateRef, watch } from 'vue'
 
-import { insideDefinition } from '@/lib/form'
+import { insideDefinition } from '@/lib/definition'
 
 import { Alert } from '@kelir/builders/ui/alert'
 import { Button } from '@kelir/builders/ui/button'
@@ -22,6 +22,7 @@ const EnvCompare = defineAsyncComponent(() => import('./EnvCompare.vue'))
 // The builders carry their drag library and engine: off the first load.
 const FormBuilderView = defineAsyncComponent(() => import('./form/FormBuilderView.vue'))
 const FormPreview = defineAsyncComponent(() => import('./form/FormPreview.vue'))
+const WorkflowBuilderView = defineAsyncComponent(() => import('./workflow/WorkflowBuilderView.vue'))
 const builder = useTemplateRef<{ focusPointer(pointer: string): boolean }>('builder')
 
 const views = computed(() => viewsOf(props.buffer.kind))
@@ -135,8 +136,15 @@ watch(
       :env="envs.name!"
     />
     <template v-else-if="buffer.view !== 'json'">
+      <WorkflowBuilderView
+        v-if="buffer.view === 'builder' && buffer.kind === 'workflow'"
+        ref="builder"
+        class="min-h-0 flex-1"
+        :buffer="buffer"
+        @json="show('json')"
+      />
       <FormBuilderView
-        v-if="buffer.view === 'builder'"
+        v-else-if="buffer.view === 'builder'"
         ref="builder"
         class="min-h-0 flex-1"
         :buffer="buffer"

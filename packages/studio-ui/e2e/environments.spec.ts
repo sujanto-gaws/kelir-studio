@@ -44,6 +44,8 @@ test('roles are suggested where a workflow names one', async ({ page, app }) => 
     .getByRole('navigation')
     .getByRole('button', { name: /^pr_approval/ })
     .click()
+  // A workflow opens in the builder; its JSON is where roles are suggested.
+  await page.getByRole('button', { name: 'JSON', exact: true }).click()
   const line = page.locator('.cm-line', { hasText: '"roleCode": "ROLE-ADMIN"' }).first()
   await line.click()
   await page.keyboard.press('End')
@@ -70,5 +72,7 @@ test('an environment that refuses is told, and editing goes on', async ({ page, 
     .getByRole('navigation')
     .getByRole('button', { name: /^pr_approval/ })
     .click()
+  // A workflow opens in the builder; its JSON is where roles are suggested.
+  await page.getByRole('button', { name: 'JSON', exact: true }).click()
   await expect(page.getByRole('textbox', { name: /as JSON/ })).toBeVisible()
 })

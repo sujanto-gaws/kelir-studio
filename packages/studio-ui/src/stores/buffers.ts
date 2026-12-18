@@ -27,7 +27,11 @@ export interface Buffer extends Ref {
 export type View = 'builder' | 'preview' | 'json'
 
 export const viewsOf = (kind: string): View[] =>
-  kind === 'form' ? ['builder', 'preview', 'json'] : ['json']
+  kind === 'form'
+    ? ['builder', 'preview', 'json']
+    : kind === 'workflow'
+      ? ['builder', 'json']
+      : ['json']
 
 type Kept = Pick<Buffer, 'kind' | 'key' | 'path' | 'text' | 'saved' | 'digest'> & {
   view?: View

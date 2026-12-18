@@ -167,7 +167,7 @@ describe('buffers', () => {
     expect(buffers.open.map((o) => o.key)).toEqual(['absence'])
   })
 
-  it('shows a form in the builder, and other kinds as JSON only', async () => {
+  it('shows forms and workflows in the builder, and other kinds as JSON only', async () => {
     const { buffers, b } = await opened()
     expect(b.view).toBe('builder')
     buffers.setView(b, 'json')
@@ -177,6 +177,11 @@ describe('buffers', () => {
     expect(list.view).toBe('json')
     buffers.setView(list, 'builder')
     expect(list.view).toBe('json')
+    await buffers.show({ kind: 'workflow', key: 'flow' })
+    const flow = buffers.active!
+    expect(flow.view).toBe('builder')
+    buffers.setView(flow, 'preview')
+    expect(flow.view).toBe('builder')
   })
 
   it('keeps the view of an unsaved tab through a reload', async () => {

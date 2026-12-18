@@ -200,14 +200,14 @@ onBeforeUnmount(() => {
 
     <div class="grid min-h-0 flex-1 grid-cols-[16rem_1fr]">
       <AppNavigator class="border-r" @open="open" @add="add" @rename="rename" @remove="remove" />
-      <div class="grid min-h-0 min-w-0 grid-rows-[1fr_10rem]">
+      <div class="grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_auto]">
         <main class="min-h-0 min-w-0">
           <EditorTabs v-if="buffers.open.length" @close="close" />
           <p v-else class="p-8 text-sm text-muted-foreground">
             Choose a definition on the left, or press Ctrl P.
           </p>
         </main>
-        <ValidationPanel class="border-t" @open="open" />
+        <ValidationPanel class="max-h-40 border-t" @open="open" />
       </div>
     </div>
 

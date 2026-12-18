@@ -3,7 +3,7 @@ import { JfssForm } from '@kelir/builders/renderer'
 import type { JfssDefinition } from '@kelir/builders/types'
 import { computed, ref } from 'vue'
 
-import { readDefinition } from '@/lib/form'
+import { readDefinition } from '@/lib/definition'
 
 /**
  * The form as a document would show it, through Kelir's renderer (FR-UI-003).

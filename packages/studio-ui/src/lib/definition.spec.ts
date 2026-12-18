@@ -7,12 +7,13 @@ import {
   readDefinition,
   unsafeNumbers,
   writeDefinition,
-} from './form'
+  writeWorkflow,
+} from './definition'
 
 const file = (definition: unknown) =>
   `${JSON.stringify({ formKey: 'f', title: 'F', definition }, null, 2)}\n`
 
-describe('form files', () => {
+describe('definition files', () => {
   it('reads the definition, and says why it cannot', () => {
     expect(readDefinition(file({ formId: 'f' }))).toMatchObject({
       ok: true,
@@ -51,5 +52,20 @@ describe('form files', () => {
     expect(insideDefinition('/definition')).toBe('')
     expect(insideDefinition('/definitions')).toBeNull()
     expect(insideDefinition('/title')).toBeNull()
+  })
+
+  it('keeps a workflow’s name and description with its definition', () => {
+    const text = `${JSON.stringify({ workflowKey: 'w', name: 'W', definition: { workflowKey: 'w', name: 'W' } }, null, 2)}\n`
+    const renamed = JSON.parse(
+      writeWorkflow(text, { workflowKey: 'w', name: 'Leave', description: 'Asks' }),
+    )
+    expect([renamed.name, renamed.description]).toEqual(['Leave', 'Asks'])
+    const back = JSON.parse(
+      writeWorkflow(JSON.stringify(renamed), { workflowKey: 'w', name: 'Leave' }),
+    )
+    expect('description' in back).toBe(false)
+    // One the file names otherwise, and the builder did not change, stays.
+    const own = JSON.stringify({ name: 'Own', definition: { name: 'W' } })
+    expect(JSON.parse(writeWorkflow(own, { name: 'W', states: [] })).name).toBe('Own')
   })
 })

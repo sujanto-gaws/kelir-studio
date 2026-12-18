@@ -17,7 +17,7 @@ import type { JfssComponent, JfssDefinition, ValidationDetail } from '@kelir/bui
 import { Alert } from '@kelir/builders/ui/alert'
 import { computed, ref, watch } from 'vue'
 
-import { detailPath, holds, readDefinition, writeDefinition } from '@/lib/form'
+import { detailPath, holds, readDefinition, writeDefinition } from '@/lib/definition'
 import { type Buffer, useBuffers } from '@/stores/buffers'
 import { useProblems } from '@/stores/problems'
 

@@ -2,8 +2,8 @@
 import { Copy, Pencil, Plus, Trash2 } from '@lucide/vue'
 import { computed } from 'vue'
 
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
 import { isDirty, useBuffers } from '@/stores/buffers'
 import { useProblems } from '@/stores/problems'
 import { useWorkspace } from '@/stores/workspace'

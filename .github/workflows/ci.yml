@@ -88,6 +88,9 @@ jobs:
       - name: Kelir's rules for the browser
         run: scripts/wasm.sh
 
+      - name: The builders are the pinned Kelir's
+        run: scripts/builders.sh --check
+
       - name: Lint, type check, unit tests and build
         working-directory: packages/studio-ui
         run: |

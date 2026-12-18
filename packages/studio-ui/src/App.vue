@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { provideBuildersHost } from '@kelir/builders'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { ApiError } from '@/api'
@@ -10,16 +11,20 @@ import NewDialog from '@/components/NewDialog.vue'
 import RenameDialog from '@/components/RenameDialog.vue'
 import PlanDialog from '@/components/PlanDialog.vue'
 import QuickOpen from '@/components/QuickOpen.vue'
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Select } from '@/components/ui/select'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
+import { Select } from '@kelir/builders/ui/select'
 import ValidationPanel from '@/components/ValidationPanel.vue'
 import { type Buffer, isDirty, useBuffers } from '@/stores/buffers'
 import { useConnection } from '@/stores/connection'
 import { useEnvs } from '@/stores/envs'
 import { useProblems } from '@/stores/problems'
 import { useWorkspace } from '@/stores/workspace'
+import { studioHost } from '@/lib/host'
 import { idOf, type Kind, type Ref, type Row } from '@/types'
+
+// Below every builder and preview: the lookups they show.
+provideBuildersHost(studioHost)
 
 const connection = useConnection()
 const workspace = useWorkspace()

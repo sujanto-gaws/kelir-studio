@@ -8,16 +8,6 @@ import { type App, expect, KELIR, test } from './studio'
 
 const NOTE = 'forms/supplier_note.json'
 
-/** Fails the test on anything the page reports, a refused script included. */
-test.beforeEach(({ page }) => {
-  page.on('pageerror', (e) => {
-    throw e
-  })
-  page.on('console', (m) => {
-    if (m.type() === 'error' && /Content.Security.Policy/i.test(m.text())) throw new Error(m.text())
-  })
-})
-
 async function openNote(page: Page, app: App) {
   await page.goto(app.url)
   await page
@@ -25,6 +15,8 @@ async function openNote(page: Page, app: App) {
     .getByRole('button', { name: /^supplier_note/ })
     .first()
     .click()
+  // A form opens in the builder.
+  await page.getByRole('button', { name: 'JSON', exact: true }).click()
   const editor = page.getByRole('textbox', { name: `${NOTE} as JSON` })
   await expect(editor).toContainText('supplier_note')
   return editor
@@ -209,6 +201,7 @@ test('a key is renamed with what names it, and its tab follows', async ({ page, 
   const nav = page.getByRole('navigation')
   await nav.getByRole('button', { name: /^PR/ }).click()
   await nav.getByRole('button', { name: /^purchase_requisition/ }).click()
+  await page.getByRole('button', { name: 'JSON', exact: true }).click()
   // Named by file: the editor of the tab before may still be on the page.
   const editorOf = (path: string) => page.getByRole('textbox', { name: `${path} as JSON` })
   const editor = editorOf('forms/purchase_requisition.json')
@@ -263,7 +256,7 @@ test('the keyboard opens, moves between tabs and closes', async ({ page, app }) 
   await expect(page.getByRole('navigation').getByText('supplier_note').first()).toBeVisible()
   for (const key of ['form supplier_note', 'workflow note']) {
     await page.keyboard.press('ControlOrMeta+p')
-    await expect(page.getByRole('combobox')).toBeFocused()
+    await expect(page.getByRole('combobox', { name: 'Key or title' })).toBeFocused()
     await page.keyboard.type(key)
     await page.keyboard.press('Enter')
   }

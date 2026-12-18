@@ -23,14 +23,20 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.3",
+    "@dagrejs/dagre": "3.1.1",
+    "@goplasmatic/datalogic-wasm": "5.2.0",
+    "@kelir/builders": "file:vendor/kelir-builders.tgz",
     "@lezer/common": "^1.5.7",
     "@lezer/highlight": "^1.2.5",
     "@lucide/vue": "^1.54.0",
+    "@vue-flow/controls": "1.1.3",
+    "@vue-flow/core": "1.48.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "pinia": "^3.0.4",
     "tailwind-merge": "^3.7.3",
-    "vue": "^3.5.47"
+    "vue": "^3.5.47",
+    "vue-draggable-plus": "0.6.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

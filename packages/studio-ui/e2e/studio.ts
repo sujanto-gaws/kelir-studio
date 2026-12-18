@@ -65,7 +65,22 @@ export class App {
   }
 }
 
-export const test = base.extend<{ app: App }>({
+/** Fails the test on anything the page reports, a refused script included. */
+const watched = base.extend({
+  page: async ({ page }, use) => {
+    page.on('pageerror', (e) => {
+      throw e
+    })
+    page.on('console', (m) => {
+      if (m.type() === 'error' && /Content.Security.Policy/i.test(m.text())) {
+        throw new Error(m.text())
+      }
+    })
+    await use(page)
+  },
+})
+
+export const test = watched.extend<{ app: App }>({
   // eslint-disable-next-line no-empty-pattern -- Playwright asks for a pattern
   app: async ({}, use) => {
     const app = new App()
@@ -76,7 +91,7 @@ export const test = base.extend<{ app: App }>({
 })
 
 /** An app with an environment `dev`: the stub Kelir and its fixture tenant. */
-export const kelirTest = base.extend<{ app: App }>({
+export const kelirTest = watched.extend<{ app: App }>({
   // eslint-disable-next-line no-empty-pattern -- Playwright asks for a pattern
   app: async ({}, use) => {
     const stub = spawn(STUB)

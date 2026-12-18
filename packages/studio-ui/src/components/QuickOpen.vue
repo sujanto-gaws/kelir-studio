@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 
-import { Dialog } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+import { Dialog } from '@kelir/builders/ui/dialog'
+import { Input } from '@kelir/builders/ui/input'
 import { useWorkspace } from '@/stores/workspace'
 import { idOf, KIND_LABELS, type Ref } from '@/types'
 

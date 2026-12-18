@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use crate::error::{KsError, Result};
 use crate::model::{DefRef, Kind, is_portable_key};
+use crate::plan;
 use crate::validate::{self, Severity};
-use crate::workspace::App;
+use crate::workspace::{App, MANIFEST};
 
 /// Creates `r` as a minimal valid file, or as a copy of `from` under its own
 /// key, and lists it in the manifest. Returns what the file holds.
@@ -59,6 +60,178 @@ pub fn remove(app: &mut App, r: &DefRef) -> Result<()> {
     // First the manifest: stopped in between, nothing is lost.
     app.save_manifest(false)?;
     app.remove_definition(r, false).map(drop)
+}
+
+/// What [`rename`] did, or would do.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Renamed {
+    pub to: DefRef,
+    /// Paths written or deleted, `plugin.json` among them.
+    pub changed: Vec<String>,
+}
+
+/// Renames `r` to `new_key` in its own file, in every file that refers to it
+/// and in the manifest (FR-WSP-007). Reads every file it needs before it
+/// writes any, so a refusal changes nothing.
+pub fn rename(app: &mut App, r: &DefRef, new_key: &str, dry_run: bool) -> Result<Renamed> {
+    let to = DefRef::new(r.kind, new_key);
+    let mut definitions = app.definitions()?;
+    let Some(from) = definitions.iter().find(|d| d.path() == r.path()).cloned() else {
+        if let Some(external) = app.externals()?.into_iter().find(|e| e.path() == r.path()) {
+            return Err(KsError::new(
+                "KS-USAGE-009",
+                format!("{external} is external to this app"),
+            ));
+        }
+        return Err(KsError::new("KS-USAGE-014", format!("there is no {r}")).with_file(r.path()));
+    };
+    if from.key == to.key {
+        return Err(KsError::new(
+            "KS-USAGE-016",
+            format!("{from} is already called that"),
+        ));
+    }
+    if !is_portable_key(&to.key) {
+        return Err(KsError::new(
+            "KS-WSP-004",
+            format!("`{}` cannot be a portable file name (KARF R-3)", to.key),
+        )
+        .with_hint("letters, digits, `_`, `-` and `.`, at most 64"));
+    }
+    // Only the case may change: then it stays the same file.
+    let same_file = to.path() == from.path();
+    if let Some(external) = app.externals()?.into_iter().find(|e| e.path() == to.path()) {
+        return Err(KsError::new(
+            "KS-USAGE-009",
+            format!("{external} is external to this app"),
+        ));
+    }
+    let taken = definitions
+        .iter()
+        .find(|d| d.path() == to.path() && **d != from);
+    if taken.is_some() || (!same_file && app.definition_path(&to).symlink_metadata().is_ok()) {
+        return Err(KsError::new(
+            "KS-USAGE-013",
+            format!("{} already exists", taken.unwrap_or(&to)),
+        )
+        .with_file(to.path()));
+    }
+
+    let before = app.read_definition(&from)?.ok_or_else(|| {
+        KsError::new("KS-USAGE-014", format!("there is no {from}")).with_file(from.path())
+    })?;
+    let mut body = before.clone();
+    body[to.kind.key_field()] = json!(to.key);
+    if let (Some(field), Some(definition)) = (
+        inner_key(to.kind),
+        body.get_mut("definition").and_then(Value::as_object_mut),
+    ) && definition.contains_key(field)
+    {
+        definition.insert(field.into(), json!(to.key));
+    }
+    check_new_key(app, &from, &before, &to, &body)?;
+
+    let mut writes = vec![(to.clone(), body)];
+    for other in definitions
+        .iter()
+        .filter(|d| **d != from && refers_to(d.kind, from.kind))
+    {
+        let Some(mut body) = app
+            .read_definition(other)
+            .map_err(|e| e.with_hint("make it JSON first: it may refer to what is renamed"))?
+        else {
+            continue;
+        };
+        if repoint(other.kind, &mut body, &from, &to.key) {
+            writes.push((other.clone(), body));
+        }
+    }
+
+    let mut changed: Vec<String> = writes.iter().map(|(d, _)| d.path()).collect();
+    changed.push(MANIFEST.into());
+    if !same_file {
+        changed.push(from.path());
+    }
+    changed.sort();
+    if dry_run {
+        return Ok(Renamed { to, changed });
+    }
+    // The new file first and the old one last: stopped in between, both are
+    // on disk and git shows how far it went.
+    for (d, body) in &writes {
+        app.write_definition(d, body, false)?;
+    }
+    definitions.remove(&from);
+    definitions.insert(to.clone());
+    app.set_definitions(&definitions);
+    app.save_manifest(false)?;
+    if !same_file {
+        app.remove_definition(&from, false)?;
+    }
+    Ok(Renamed { to, changed })
+}
+
+/// Which kinds can name a `target` (System Design §3.1, KARF R-27).
+fn refers_to(kind: Kind, target: Kind) -> bool {
+    match kind {
+        Kind::DocumentType => matches!(target, Kind::Form | Kind::List | Kind::Workflow),
+        Kind::Menu => matches!(target, Kind::Menu | Kind::List),
+        _ => false,
+    }
+}
+
+/// Points `body`'s references to `from` at `key`. True when one was.
+fn repoint(kind: Kind, body: &mut Value, from: &DefRef, key: &str) -> bool {
+    let mut changed = false;
+    for (pointer, target) in plan::refs_of(kind, body) {
+        if target == *from
+            && let Some(at) = body.pointer_mut(&pointer)
+        {
+            *at = json!(key);
+            changed = true;
+        }
+    }
+    if kind == Kind::Menu && from.kind == Kind::List {
+        let route = format!("/lists/{}", from.key);
+        if body.get("routePath").and_then(Value::as_str) == Some(route.as_str()) {
+            body["routePath"] = json!(format!("/lists/{key}"));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Refuses a key Kelir's rules would not take, for example a workflow key
+/// with a capital. What was wrong with the definition before stays its own.
+fn check_new_key(
+    app: &App,
+    from: &DefRef,
+    before: &Value,
+    to: &DefRef,
+    after: &Value,
+) -> Result<()> {
+    let errors = |r: &DefRef, body: &Value| -> Vec<(String, String, String)> {
+        let body = body.as_object().cloned().unwrap_or_default();
+        validate::validate_body(&app.root, r, body)
+            .violations
+            .into_iter()
+            .filter(|v| {
+                v.severity == Severity::Error && v.file == r.path() && v.code != "KS-WSP-007"
+            })
+            .map(|v| (v.code.to_string(), v.pointer.clone(), v.message))
+            .collect()
+    };
+    let had: Vec<(String, String)> = errors(from, before)
+        .into_iter()
+        .map(|(c, p, _)| (c, p))
+        .collect();
+    match errors(to, after)
+        .into_iter()
+        .find(|(c, p, _)| !had.contains(&(c.clone(), p.clone())))
+    {
+        Some((code, _, message)) => Err(KsError::new(code, message)),
+        None => Ok(()),
+    }
 }
 
 fn copy(app: &App, r: &DefRef, from: &DefRef) -> Result<Value> {
@@ -154,6 +327,7 @@ fn title(key: &str) -> String {
 mod tests {
     use super::*;
     use crate::workspace::{InitOptions, init};
+    use std::collections::BTreeMap;
 
     fn app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().unwrap();
@@ -231,6 +405,175 @@ mod tests {
         let after = std::fs::read(dir.path().join("plugin.json")).unwrap();
         assert_eq!(before, after);
         assert_eq!(validate::validate(dir.path()).files, 1);
+    }
+
+    /// A copy of the sample app.
+    fn sample() -> (tempfile::TempDir, App) {
+        fn copy(from: &std::path::Path, to: &std::path::Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let to = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy(&entry.path(), &to);
+                } else {
+                    std::fs::copy(entry.path(), to).unwrap();
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/apps/procurement");
+        copy(&from, dir.path());
+        let app = App::open(dir.path()).unwrap();
+        (dir, app)
+    }
+
+    /// Every file, by path, as text.
+    fn files(dir: &std::path::Path) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for folder in ["", "forms", "workflows", "document-types", "lists", "menus"] {
+            for entry in std::fs::read_dir(dir.join(folder)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_file() {
+                    let name = path
+                        .strip_prefix(dir)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.insert(name, std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    fn get(app: &App, kind: Kind, key: &str) -> Value {
+        app.read_definition(&DefRef::new(kind, key))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn violations(dir: &std::path::Path) -> Vec<(&'static str, String)> {
+        let report = validate::validate(dir);
+        report
+            .violations
+            .into_iter()
+            .map(|v| (v.code, v.pointer))
+            .collect()
+    }
+
+    #[test]
+    fn a_renamed_key_is_renamed_wherever_it_is_named() {
+        let (dir, mut app) = sample();
+        let before = violations(dir.path());
+        let form = DefRef::new(Kind::Form, "purchase_requisition");
+        let done = rename(&mut app, &form, "requisition", false).unwrap();
+        assert_eq!(
+            done.changed,
+            [
+                "document-types/pr.json",
+                "forms/purchase_requisition.json",
+                "forms/requisition.json",
+                "plugin.json",
+            ]
+        );
+        assert!(!dir.path().join(form.path()).exists());
+        let body = get(&app, Kind::Form, "requisition");
+        assert_eq!(
+            (&body["formKey"], &body["definition"]["formId"]),
+            (&json!("requisition"), &json!("requisition"))
+        );
+        assert_eq!(
+            get(&app, Kind::DocumentType, "PR")["formKey"],
+            "requisition"
+        );
+
+        let flow = DefRef::new(Kind::Workflow, "pr_approval");
+        rename(&mut app, &flow, "requisition_approval", false).unwrap();
+        let body = get(&app, Kind::Workflow, "requisition_approval");
+        assert_eq!(body["definition"]["workflowKey"], "requisition_approval");
+        let pr = get(&app, Kind::DocumentType, "PR");
+        assert_eq!(pr["workflows"][0]["workflowKey"], "requisition_approval");
+
+        // A list is also opened by a menu's route.
+        let list = DefRef::new(Kind::List, "my_requisitions");
+        let done = rename(&mut app, &list, "requisitions", false).unwrap();
+        assert!(
+            done.changed
+                .contains(&"menus/procurement_requisitions.json".into())
+        );
+        assert_eq!(
+            get(&app, Kind::DocumentType, "PR")["listKey"],
+            "requisitions"
+        );
+        let menu = get(&app, Kind::Menu, "procurement_requisitions");
+        assert_eq!(menu["routePath"], "/lists/requisitions");
+
+        let top = DefRef::new(Kind::Menu, "procurement");
+        let done = rename(&mut app, &top, "buying", false).unwrap();
+        assert_eq!(done.changed.len(), 5, "{:?}", done.changed);
+        assert_eq!(
+            get(&app, Kind::Menu, "procurement_suppliers")["parentMenuKey"],
+            "buying"
+        );
+
+        let listed = App::open(dir.path()).unwrap().definitions().unwrap();
+        for r in [&form, &flow, &list, &top] {
+            assert!(!listed.contains(r), "{r}");
+        }
+        assert_eq!(violations(dir.path()), before, "nothing new is wrong");
+    }
+
+    #[test]
+    fn a_key_can_change_case_in_its_own_file() {
+        let (dir, mut app) = sample();
+        let r = DefRef::new(Kind::DocumentType, "SUPPLIER_NOTE");
+        let done = rename(&mut app, &r, "Supplier_Note", false).unwrap();
+        assert_eq!(
+            done.changed,
+            ["document-types/supplier_note.json", "plugin.json"]
+        );
+        assert_eq!(
+            get(&app, Kind::DocumentType, "supplier_note")["typeCode"],
+            "Supplier_Note"
+        );
+        let listed = App::open(dir.path()).unwrap().definitions().unwrap();
+        assert!(listed.contains(&DefRef::new(Kind::DocumentType, "Supplier_Note")));
+    }
+
+    #[test]
+    fn a_dry_run_or_a_refused_rename_writes_nothing() {
+        let (dir, mut app) = sample();
+        app.add_externals(&[DefRef::new(Kind::Form, "theirs")].into())
+            .unwrap();
+        app.save_manifest(false).unwrap();
+        let before = files(dir.path());
+        let form = DefRef::new(Kind::Form, "purchase_requisition");
+        let dry = rename(&mut app, &form, "requisition", true).unwrap();
+        assert_eq!(dry.changed.len(), 4);
+        let flow = DefRef::new(Kind::Workflow, "pr_approval");
+        for (r, key, expected) in [
+            (&form, "purchase_requisition", "KS-USAGE-016"),
+            (&form, "supplier_note", "KS-USAGE-013"),
+            (&form, "Supplier_Note", "KS-USAGE-013"),
+            (&form, "theirs", "KS-USAGE-009"),
+            (&DefRef::new(Kind::Form, "theirs"), "mine", "KS-USAGE-009"),
+            (&DefRef::new(Kind::Form, "none"), "some", "KS-USAGE-014"),
+            (&form, "../x", "KS-WSP-004"),
+            // Kelir's rules take no capital in a workflow key.
+            (&flow, "PR_Approval", "KS-VAL-100"),
+        ] {
+            let got = rename(&mut app, r, key, false).map(|_| ());
+            assert_eq!(got.unwrap_err().code, expected, "{r} to {key}");
+        }
+        // A file that may name it, and cannot be read.
+        std::fs::write(dir.path().join("document-types/supplier_note.json"), "{").unwrap();
+        let mut before = before;
+        before.insert("document-types/supplier_note.json".into(), "{".into());
+        let got = rename(&mut app, &form, "requisition", false).map(|_| ());
+        assert_eq!(got.unwrap_err().code, "KS-WSP-010");
+        assert_eq!(files(dir.path()), before);
     }
 
     #[test]

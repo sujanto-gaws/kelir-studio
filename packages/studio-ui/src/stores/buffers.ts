@@ -84,6 +84,15 @@ export const useBuffers = defineStore('buffers', () => {
     }
   }
 
+  /** Its tab follows a definition to its new key. */
+  function renamed(from: Ref, to: Ref & { path: string }): void {
+    const b = find(from)
+    if (!b) return
+    const wasActive = activeId.value === b.id
+    Object.assign(b, { kind: to.kind, key: to.key, path: to.path, id: idOf(to) })
+    if (wasActive) activeId.value = b.id
+  }
+
   function edit(b: Buffer, text: string): void {
     b.text = text
   }
@@ -232,6 +241,7 @@ export const useBuffers = defineStore('buffers', () => {
     find,
     show,
     close,
+    renamed,
     edit,
     discard,
     save,

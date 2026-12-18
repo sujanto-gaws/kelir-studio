@@ -263,3 +263,38 @@ fn new_adds_a_valid_definition_and_lists_it() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("KS-USAGE-013"));
 }
+
+#[test]
+fn rename_moves_the_file_and_tells_what_publishing_does() {
+    let w = World::new(State::fixture());
+    assert!(w.run(&["new", "workflow", "leave"]).status.success());
+    let out = w.run(&["rename", "workflow", "leave", "time_off", "--dry-run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).starts_with("would rename workflow/leave to time_off"));
+    assert!(w.file("workflows/leave.json").contains("\"leave\""));
+
+    let out = w.run(&[
+        "--format", "json", "rename", "workflow", "leave", "time_off",
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let told: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        told["changed"],
+        json!([
+            "plugin.json",
+            "workflows/leave.json",
+            "workflows/time_off.json"
+        ])
+    );
+    assert_eq!(
+        w.json_file("workflows/time_off.json")["definition"]["workflowKey"],
+        "time_off"
+    );
+    assert!(w.run(&["validate", "--strict"]).status.success());
+
+    let out = w.run(&["rename", "workflow", "leave", "other"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("KS-USAGE-014"));
+    // Without a terminal or a network: it asks and sends nothing.
+    assert!(w.stub.state.lock().unwrap().calls.is_empty());
+}

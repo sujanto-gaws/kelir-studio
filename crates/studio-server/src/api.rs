@@ -53,6 +53,7 @@ pub fn routes() -> Router<Arc<Studio>> {
             "/definitions/{kind}/{key}",
             get(definition).put(save).delete(delete),
         )
+        .route("/definitions/{kind}/{key}/rename", post(rename))
         .route("/events", get(feed::events))
         .route("/envs/{env}/whoami", get(remote::whoami))
         .route("/envs/{env}/diff/{kind}/{key}", get(remote::diff))
@@ -272,6 +273,27 @@ async fn create(
         files::create(studio, &r, from.as_ref(), tab.as_deref())
     });
     Ok((StatusCode::CREATED, Json(made.await??)))
+}
+
+/// `POST /definitions/{kind}/{key}/rename {newKey, tab?}`.
+async fn rename(
+    State(studio): State<Arc<Studio>>,
+    Path((kind, key)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Json<Value>> {
+    let Some(kind) = Kind::from_name(&kind) else {
+        return Err(no_route().await);
+    };
+    let r = DefRef::new(kind, key);
+    let request = object(body)?;
+    let Some(new_key) = text(&request, "newKey")? else {
+        return Err(bad("`newKey` is required"));
+    };
+    let tab = text(&request, "tab")?;
+    let done = blocking(studio, move |studio| {
+        files::rename(studio, &r, &new_key, tab.as_deref())
+    });
+    Ok(Json(done.await??))
 }
 
 /// `DELETE /definitions/{kind}/{key} {baseDigest, tab?}`.

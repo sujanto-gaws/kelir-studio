@@ -693,6 +693,37 @@ fn it_creates_copies_and_deletes_with_the_manifest_in_step() {
 }
 
 #[test]
+fn it_renames_with_the_manifest_in_step() {
+    let w = World::new();
+    w.post("/definitions", r#"{"kind":"form","key":"other"}"#);
+    let a = w.post(
+        "/definitions/form/leave/rename",
+        r#"{"newKey":"absence","tab":"t"}"#,
+    );
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(
+        a.json(),
+        json!({ "kind": "form", "key": "absence", "path": "forms/absence.json",
+                "changed": ["forms/absence.json", "forms/leave.json", "plugin.json"] })
+    );
+    assert_eq!(w.open("form/absence").0["definition"]["formId"], "absence");
+    assert_eq!(
+        w.get("/app").json()["manifest"]["definitions"],
+        json!({ "forms": ["absence", "other"] })
+    );
+    let rename = "/definitions/form/absence/rename";
+    w.post(rename, r#"{"newKey":"other"}"#)
+        .refused(409, "KS-USAGE-013");
+    w.post("/definitions/form/leave/rename", r#"{"newKey":"x"}"#)
+        .refused(404, "KS-USAGE-014");
+    w.post(rename, r#"{"newKey":"../x"}"#)
+        .refused(403, "KS-SRV-701");
+    w.post(rename, "{}").refused(400, "KS-SRV-708");
+    w.post(rename, r#"{"newKey":"absence"}"#)
+        .refused(422, "KS-USAGE-016");
+}
+
+#[test]
 fn the_manifest_is_saved_but_for_its_definitions() {
     let w = World::new();
     let app = w.get("/app").json();
@@ -724,6 +755,7 @@ fn s4_s5_writes_and_the_feed_are_guarded_too() {
         ("PUT", "/definitions/form/leave"),
         ("DELETE", "/definitions/form/leave"),
         ("POST", "/definitions"),
+        ("POST", "/definitions/form/leave/rename"),
         ("PUT", "/manifest"),
     ] {
         let line = format!("{method} {API}{path}");
@@ -784,6 +816,21 @@ fn s6_nothing_outside_the_app_is_written() {
             w.root().join("menus/m.json"),
         )
         .unwrap();
+        // A file that would be rewritten, as it names what is renamed.
+        let w2 = World::new();
+        w2.post("/definitions", r#"{"kind":"document-type","key":"LEAVE"}"#);
+        let pr = w2.root().join("document-types/leave.json");
+        let mut body: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&pr).unwrap()).unwrap();
+        body["formKey"] = json!("leave");
+        let outside = w2.app.path().join("outside.json");
+        fs::write(&outside, body.to_string()).unwrap();
+        fs::remove_file(&pr).unwrap();
+        symlink(&outside, &pr).unwrap();
+        w2.post("/definitions/form/leave/rename", r#"{"newKey":"absence"}"#)
+            .refused(403, "KS-SRV-701");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), body.to_string());
+        assert!(w2.root().join("forms/leave.json").exists());
         for (kind, key) in [("list", "x"), ("menu", "m")] {
             let body = json!({ "kind": kind, "key": key }).to_string();
             w.post("/definitions", &body).refused(403, "KS-SRV-701");

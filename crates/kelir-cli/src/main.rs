@@ -154,6 +154,19 @@ enum Command {
         #[arg(long, value_name = "KIND/KEY")]
         from: Option<String>,
     },
+    /// Rename a definition's key, and every reference to it in the app
+    ///
+    /// Example: kelir rename form purchase_requisition requisition
+    Rename {
+        /// form, workflow, document-type, list or menu
+        #[arg(value_parser = kind)]
+        kind: Kind,
+        old: String,
+        new: String,
+        /// Print what would change and write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Check the app offline: layout, manifest, KARF properties and references
     Validate {
         /// Make warnings fail too
@@ -445,6 +458,12 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::New { kind, key, from } => {
             new(&cli, &DefRef::new(*kind, key.clone()), from.as_deref())
         }
+        Command::Rename {
+            kind,
+            old,
+            new,
+            dry_run,
+        } => rename(&cli, &DefRef::new(*kind, old.clone()), new, *dry_run),
         Command::Studio { port, no_open } => studio(&cli, *port, *no_open).await,
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
         Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),
@@ -888,6 +907,30 @@ fn new(cli: &Cli, r: &DefRef, from: Option<&str>) -> Result<u8> {
         &format!("created {} (added to plugin.json)", r.path()),
         || json!({ "schema": "kelir-studio/new@1", "kind": r.kind.name(), "key": r.key, "path": r.path() }),
     );
+    Ok(0)
+}
+
+/// `kelir rename` (FR-WSP-007).
+fn rename(cli: &Cli, r: &DefRef, new: &str, dry_run: bool) -> Result<u8> {
+    let mut app = require_app(cli)?;
+    let done = edit::rename(&mut app, r, new, dry_run)?;
+    let (did, what) = match dry_run {
+        true => ("would rename", "would change"),
+        false => ("renamed", "changed"),
+    };
+    let mut text = format!("{did} {r} to {}, which {what}:", done.to.key);
+    for path in &done.changed {
+        text.push_str(&format!("\n  {path}"));
+    }
+    text.push_str(&format!(
+        "\nKelir cannot rename a key: publishing creates {} `{}`, and leaves `{}` as it is \
+         unless you publish with --deprecate-removed once this is committed.",
+        r.kind, done.to.key, r.key
+    ));
+    say(cli, &text, || {
+        json!({ "schema": "kelir-studio/rename@1", "kind": r.kind.name(), "from": r.key,
+                "to": done.to.key, "changed": done.changed, "dryRun": dry_run })
+    });
     Ok(0)
 }
 

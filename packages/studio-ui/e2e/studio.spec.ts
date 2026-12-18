@@ -204,6 +204,49 @@ test('definitions are created, duplicated and deleted', async ({ page, app }) =>
   expect(JSON.parse(app.read('plugin.json')).definitions.workflows).toContain('copied')
 })
 
+test('a key is renamed with what names it, and its tab follows', async ({ page, app }) => {
+  await page.goto(app.url)
+  const nav = page.getByRole('navigation')
+  await nav.getByRole('button', { name: /^PR/ }).click()
+  await nav.getByRole('button', { name: /^purchase_requisition/ }).click()
+  // Named by file: the editor of the tab before may still be on the page.
+  const editorOf = (path: string) => page.getByRole('textbox', { name: `${path} as JSON` })
+  const editor = editorOf('forms/purchase_requisition.json')
+  await change(page, editor, '"label": "What do you need?', '"label": "Unsaved')
+  await nav.getByRole('button', { name: 'Rename purchase_requisition' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Save or discard the changes to purchase_requisition first')
+  await expect(dialog.getByRole('button', { name: 'Rename' })).toBeDisabled()
+  await dialog.getByLabel('New key').fill('requisition')
+  await page.keyboard.press('Enter')
+  await expect(dialog).toBeVisible()
+  expect(existsSync(join(app.root, 'forms/requisition.json'))).toBe(false)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(nav.getByRole('img', { name: 'unsaved' })).toHaveCount(0)
+
+  await nav.getByRole('button', { name: 'Rename purchase_requisition' }).click()
+  await expect(dialog).toContainText('--deprecate-removed')
+  await dialog.getByLabel('New key').fill('supplier_note')
+  await page.keyboard.press('Enter')
+  await expect(dialog).toContainText('Not renamed: form/supplier_note already exists')
+  await dialog.getByLabel('New key').fill('requisition')
+  await page.keyboard.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: 'requisition', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
+  await expect(editorOf('forms/requisition.json')).toContainText('"formId": "requisition"')
+  await expect(nav.getByRole('button', { name: /^purchase_requisition/ })).toHaveCount(0)
+  expect(existsSync(join(app.root, 'forms/purchase_requisition.json'))).toBe(false)
+  expect(JSON.parse(app.read('document-types/pr.json')).formKey).toBe('requisition')
+  // The other open tab shows what the rename wrote there.
+  await page.getByRole('tab', { name: 'PR' }).click()
+  await expect(editorOf('document-types/pr.json')).toContainText('"formKey": "requisition"')
+  await expect(nav.getByRole('img', { name: 'unsaved' })).toHaveCount(0)
+})
+
 test('a reload keeps unsaved changes', async ({ page, app }) => {
   const editor = await openNote(page, app)
   await change(page, editor, `"title": "${titleOf(app)}"`, '"title": "Not saved yet"')

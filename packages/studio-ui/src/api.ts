@@ -84,6 +84,12 @@ export const api = {
       from: from && refOf(from),
       tab: TAB,
     }),
+  /** The file, what refers to it and `plugin.json` (FR-WSP-007). */
+  rename: (r: Ref, newKey: string) =>
+    call<Ref & { path: string; changed: string[] }>('POST', `${at(r)}/rename`, {
+      newKey,
+      tab: TAB,
+    }),
   remove: (r: Ref, baseDigest: string | null) =>
     call<void>('DELETE', at(r), { baseDigest, tab: TAB }),
   /** The report as if the file held `text`. */

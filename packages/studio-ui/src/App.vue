@@ -7,6 +7,7 @@ import CloseDialog from '@/components/CloseDialog.vue'
 import DeleteDialog from '@/components/DeleteDialog.vue'
 import EditorTabs from '@/components/EditorTabs.vue'
 import NewDialog from '@/components/NewDialog.vue'
+import RenameDialog from '@/components/RenameDialog.vue'
 import PlanDialog from '@/components/PlanDialog.vue'
 import QuickOpen from '@/components/QuickOpen.vue'
 import { Alert } from '@/components/ui/alert'
@@ -32,6 +33,8 @@ const problem = ref('')
 
 const adding = ref<{ kind: Kind; from?: Row }>({ kind: 'form' })
 const isAdding = ref(false)
+const renaming = ref<Row | null>(null)
+const isRenaming = ref(false)
 const removing = ref<Row | null>(null)
 const isRemoving = ref(false)
 const closing = ref<Buffer | null>(null)
@@ -57,6 +60,11 @@ async function open(r: Ref, pointer?: string): Promise<void> {
 function add(kind: Kind, from?: Row): void {
   adding.value = { kind, from }
   isAdding.value = true
+}
+
+function rename(row: Row): void {
+  renaming.value = row
+  isRenaming.value = true
 }
 
 function remove(row: Row): void {
@@ -186,7 +194,7 @@ onBeforeUnmount(() => {
     </Alert>
 
     <div class="grid min-h-0 flex-1 grid-cols-[16rem_1fr]">
-      <AppNavigator class="border-r" @open="open" @add="add" @remove="remove" />
+      <AppNavigator class="border-r" @open="open" @add="add" @rename="rename" @remove="remove" />
       <div class="grid min-h-0 min-w-0 grid-rows-[1fr_10rem]">
         <main class="min-h-0 min-w-0">
           <EditorTabs v-if="buffers.open.length" @close="close" />
@@ -211,6 +219,7 @@ onBeforeUnmount(() => {
     </footer>
 
     <NewDialog v-model:open="isAdding" v-bind="adding" />
+    <RenameDialog v-if="renaming" v-model:open="isRenaming" :row="renaming" />
     <DeleteDialog v-if="removing" v-model:open="isRemoving" :row="removing" />
     <CloseDialog v-if="closing" v-model:open="isClosing" :buffer="closing" />
     <PlanDialog v-if="envs.name" v-model:open="isPlanning" :env="envs.name" />

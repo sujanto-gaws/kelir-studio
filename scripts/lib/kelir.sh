@@ -1,5 +1,5 @@
 # Throwaway Kelirs for the scripts that need a real one. Source it, then call
-# `kelir_start <commit or tag>`.
+# `kelir_start <commit or tag>`. `kelir_add` starts one more beside it.
 #
 # Each has its own network, no volume, and a port on 127.0.0.1 only. The
 # containers are removed when the script ends. The images are kept, so the next
@@ -7,16 +7,22 @@
 
 kelir_work=$(mktemp -d)
 kelir_name=""
+kelir_names=""
 
+# Stops every Kelir this script started.
 kelir_stop() {
-  [ -n "$kelir_name" ] || return 0
-  docker rm -fv "$kelir_name-app" "$kelir_name-db" >/dev/null 2>&1 || true
-  docker network rm "$kelir_name" >/dev/null 2>&1 || true
+  local name
+  for name in $kelir_names; do
+    docker rm -fv "$name-app" "$name-db" >/dev/null 2>&1 || true
+    docker network rm "$name" >/dev/null 2>&1 || true
+  done
   kelir_name=""
+  kelir_names=""
 }
 
+# A script with a trap of its own calls this last, with the exit code.
 kelir_cleanup() {
-  status=$?
+  status=${1:-$?}
   if [ "$status" -ne 0 ] && [ -n "$kelir_name" ]; then
     docker logs --tail 30 "$kelir_name-app" >&2 2>/dev/null || true
   fi
@@ -34,15 +40,24 @@ kelir_pinned() {
   echo "$rev"
 }
 
-# Starts Kelir at $1 with an empty database. Sets `kelir_source`, its checkout,
-# `kelir_url` and `kelir_password`, for the user `parity`.
+# Starts Kelir at $1 with an empty database, in place of any started before.
+# Sets `kelir_source`, its checkout, `kelir_url` and `kelir_password`, for the
+# user `parity`, and `kelir_name`, which `kelir_sql` reads.
 kelir_start() {
-  local sha image secret
   kelir_stop
+  kelir_add "$1"
+}
+
+# Starts one more, and leaves the others running. The variables are the new
+# one's: keep the earlier ones' before calling it.
+kelir_add() {
+  local sha image secret
   kelir_source="$kelir_work/$1"
-  git init -q "$kelir_source"
-  git -C "$kelir_source" fetch -q --depth 1 https://github.com/sujanto-gaws/kelir "$1"
-  git -C "$kelir_source" checkout -q FETCH_HEAD
+  if [ ! -d "$kelir_source/.git" ]; then
+    git init -q "$kelir_source"
+    git -C "$kelir_source" fetch -q --depth 1 https://github.com/sujanto-gaws/kelir "$1"
+    git -C "$kelir_source" checkout -q FETCH_HEAD
+  fi
   sha=$(git -C "$kelir_source" rev-parse HEAD)
   sha=${sha:0:7}
   image="kelir-studio-parity:$sha"
@@ -54,7 +69,8 @@ kelir_start() {
 
   secret=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
   kelir_password="Parity-${secret:0:24}"
-  kelir_name="kelir-studio-parity-$$"
+  kelir_name="kelir-studio-parity-$$-$(wc -w <<<"$kelir_names" | tr -d ' ')"
+  kelir_names="$kelir_names $kelir_name"
   docker network create "$kelir_name" >/dev/null
   # `postgres` is a host Kelir reaches without TLS.
   docker run -d --name "$kelir_name-db" --network "$kelir_name" --network-alias postgres \

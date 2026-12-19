@@ -64,6 +64,18 @@ impl Kind {
         }
     }
 
+    /// The kind as a manifest's `externals` names it (PMS 1.1.0 §3.2).
+    pub fn external_name(self) -> &'static str {
+        match self {
+            Kind::DocumentType => "documentType",
+            other => other.name(),
+        }
+    }
+
+    pub fn from_external_name(name: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.external_name() == name)
+    }
+
     pub fn from_name(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.name() == name)
     }

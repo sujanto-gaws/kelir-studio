@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kelir.dev/schemas/pms-meta-v1.1.0.json",
+  "title": "PMS Plugin Manifest",
+  "type": "object",
+  "required": ["manifestVersion", "pluginId", "name", "version", "publisher",
+               "category", "kelirVersion"],
+  "additionalProperties": false,
+  "if": {
+    "required": ["definitions"],
+    "properties": {
+      "definitions": {
+        "anyOf": [
+          { "required": ["forms"], "properties": { "forms": { "minItems": 1 } } },
+          { "required": ["workflows"], "properties": { "workflows": { "minItems": 1 } } },
+          { "required": ["documentTypes"], "properties": { "documentTypes": { "minItems": 1 } } },
+          { "required": ["lists"], "properties": { "lists": { "minItems": 1 } } },
+          { "required": ["menus"], "properties": { "menus": { "minItems": 1 } } }
+        ]
+      }
+    }
+  },
+  "else": { "required": ["entrypoints"] },
+  "properties": {
+    "manifestVersion": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
+    "pluginId": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 60 },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "$ref": "#/$defs/semver" },
+    "publisher": { "type": "string", "minLength": 1 },
+    "category": { "enum": ["FEATURE", "DOCUMENT_TYPE", "WORKFLOW", "MASTER_DATA", "INTEGRATION",
+                           "UI", "FORM_FIELD", "REPORT", "NOTIFICATION", "AUTH", "STORAGE",
+                           "COMPLIANCE", "THEME", "LOCALIZATION"] },
+    "description": { "type": "string" },
+    "kelirVersion": { "$ref": "#/$defs/semverRange" },
+    "entrypoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "backend": { "type": "string", "minLength": 1 },
+        "frontend": { "type": "string", "minLength": 1 }
+      }
+    },
+    "definitions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forms": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/portableKey" } },
+        "workflows": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 64 }
+        },
+        "documentTypes": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 60 }
+        },
+        "lists": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/portableKey" } },
+        "menus": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/portableKey" } }
+      }
+    },
+    "externals": {
+      "type": "array", "default": [],
+      "items": {
+        "type": "object",
+        "required": ["kind", "key"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["form", "workflow", "documentType", "list", "menu"] },
+          "key": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "pluginId": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 60 }
+        }
+      }
+    },
+    "permissions": {
+      "type": "array", "default": [], "uniqueItems": true,
+      "items": { "type": "string",
+                 "pattern": "^(plugin:[a-z][a-z0-9-]*|[a-z][a-z0-9-]*(:[a-z][a-z0-9-]*){1,2})$" }
+    },
+    "extensionPoints": {
+      "type": "array", "default": [], "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^([a-z][a-z0-9_]*|[a-z][a-z0-9-]*)$" }
+    },
+    "hooks": {
+      "type": "array", "default": [],
+      "items": {
+        "allOf": [
+          { "$ref": "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json#/$defs/hookRegistrationEntry" },
+          { "required": ["hook", "handler"] }
+        ]
+      }
+    },
+    "events": {
+      "type": "array", "default": [],
+      "items": {
+        "type": "object",
+        "required": ["event", "handler"],
+        "additionalProperties": false,
+        "properties": {
+          "event": { "type": "string",
+                     "pattern": "^[A-Z][A-Za-z0-9]*\\.([A-Z][A-Za-z0-9]*|\\*)$" },
+          "handler": { "$ref": "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json#/$defs/handlerReference" },
+          "config": { "type": "object", "default": {} }
+        }
+      }
+    },
+    "settingsSchema": {
+      "type": "object", "default": {},
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+      "additionalProperties": { "$ref": "#/$defs/settingDeclaration" }
+    },
+    "dependencies": {
+      "type": "array", "default": [],
+      "items": {
+        "type": "object",
+        "required": ["pluginId", "version"],
+        "additionalProperties": false,
+        "properties": {
+          "pluginId": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          "version": { "$ref": "#/$defs/semverRange" }
+        }
+      }
+    },
+    "migrations": {
+      "type": "array", "default": [],
+      "items": { "type": "string", "pattern": "^[0-9]{4}_[a-z][a-z0-9_]*$" }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "icon": { "type": "string" },
+        "logo": { "type": "string" }
+      }
+    },
+    "checksum": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "signature": { "type": "string" }
+  },
+  "$defs": {
+    "semver": { "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" },
+    "semverRange": { "type": "string", "minLength": 1 },
+    "portableKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$", "maxLength": 64 },
+    "settingDeclaration": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["string", "number", "integer", "boolean", "enum", "json", "secret"] },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "default": {},
+        "required": { "type": "boolean", "default": false },
+        "options": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "additionalProperties": false,
+            "properties": { "label": { "type": "string" }, "value": {} }
+          }
+        },
+        "tenantScoped": { "type": "boolean", "default": true }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "enum" } } },
+          "then": { "required": ["type", "options"] } },
+        { "if": { "properties": { "type": { "const": "secret" } } },
+          "then": { "not": { "required": ["default"] } } }
+      ]
+    }
+  }
+}

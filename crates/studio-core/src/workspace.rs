@@ -163,7 +163,7 @@ impl App {
             let kind = item
                 .get("kind")
                 .and_then(Value::as_str)
-                .and_then(Kind::from_name);
+                .and_then(Kind::from_external_name);
             let key = item.get("key").and_then(Value::as_str);
             match (kind, key) {
                 (Some(kind), Some(key)) => {
@@ -172,7 +172,7 @@ impl App {
                 _ => {
                     return Err(malformed(
                         &format!("/externals/{i}"),
-                        "needs a `kind` and a `key`",
+                        "needs a `kind` (form, workflow, documentType, list, menu) and a `key`",
                     ));
                 }
             }
@@ -210,7 +210,7 @@ impl App {
             .or_insert_with(|| Value::Array(Vec::new()));
         if let Value::Array(items) = items {
             for r in new {
-                items.push(json!({ "kind": r.kind.name(), "key": r.key }));
+                items.push(json!({ "kind": r.kind.external_name(), "key": r.key }));
             }
         }
         Ok(())
@@ -607,16 +607,25 @@ mod tests {
         ]
         .into();
         app.set_definitions(&defs);
-        app.add_externals(&[DefRef::new(Kind::Menu, "root")].into())
-            .unwrap();
+        let externals: BTreeSet<DefRef> = [
+            DefRef::new(Kind::Menu, "root"),
+            DefRef::new(Kind::DocumentType, "INVOICE"),
+        ]
+        .into();
+        app.add_externals(&externals).unwrap();
         assert_eq!(app.save_manifest(false).unwrap(), WriteOutcome::Changed);
         let reopened = App::open(&app.root).unwrap();
         assert_eq!(reopened.definitions().unwrap(), defs);
-        assert_eq!(
-            reopened.externals().unwrap(),
-            [DefRef::new(Kind::Menu, "root")].into()
-        );
+        assert_eq!(reopened.externals().unwrap(), externals);
         let text = fs::read_to_string(app.root.join(MANIFEST)).unwrap();
+        // An external's kind as PMS 1.1.0 spells it, which the app validates with.
+        assert!(text.contains("\"kind\": \"documentType\""), "{text}");
+        let refused: Vec<_> = crate::validate::validate(&app.root)
+            .violations
+            .into_iter()
+            .filter(|v| v.pointer.starts_with("/externals"))
+            .collect();
+        assert!(refused.is_empty(), "{refused:?}");
         assert!(text.contains("\"documentTypes\": [\n      \"PR\"\n    ],\n    \"menus\": [\n      \"a\",\n      \"b\"\n    ]"));
     }
 

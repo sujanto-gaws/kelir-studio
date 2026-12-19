@@ -389,7 +389,7 @@ fn a_pulled_app_validates_offline() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("not checked offline: dtds, pms-1.1.0, role liveness"),
+        stdout.contains("not checked offline: dtds, role liveness"),
         "{stdout}"
     );
 

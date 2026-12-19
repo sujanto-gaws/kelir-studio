@@ -1322,6 +1322,10 @@
       {
         "pointer": "/definition/transitions/0/guards/0/hook",
         "code": "HOOK_NAME_MISMATCH"
+      },
+      {
+        "pointer": "/definition/transitions/0/guards/0/hook",
+        "code": "INVALID_DEFINITION"
       }
     ]
   },

@@ -91,6 +91,9 @@ jobs:
       - name: The builders are the pinned Kelir's
         run: scripts/builders.sh --check
 
+      - name: The manifest schema is the pinned Kelir's
+        run: scripts/pms.sh --check
+
       - name: Lint, type check, unit tests and build
         working-directory: packages/studio-ui
         run: |

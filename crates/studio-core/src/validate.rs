@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use semver::Version;
 use serde::Serialize;
@@ -24,10 +25,9 @@ use crate::workspace::{MANIFEST, is_inside};
 use studio_rules::escape;
 
 /// What validation cannot check: document types, for which `kelir-schema` has
-/// no validator, the manifest until PMS 1.1.0 (K7), and what needs the tenant.
-pub const DEFERRED: [&str; 5] = [
+/// no validator, and what needs the tenant.
+pub const DEFERRED: [&str; 4] = [
     "dtds",
-    "pms-1.1.0",
     "role liveness",
     "department liveness",
     "lookup data",
@@ -230,45 +230,12 @@ fn read_json(
     }
 }
 
-/// KARF §3.1, without PMS 1.1.0 itself, which is K7's.
+/// KARF §3.1, then PMS 1.1.0's meta-schema for what KARF leaves to it.
 fn check_manifest(
     m: &Map<String, Value>,
     report: &mut Report,
 ) -> (BTreeSet<DefRef>, BTreeSet<DefRef>) {
-    const KNOWN: [&str; 21] = [
-        "$schema",
-        "manifestVersion",
-        "pluginId",
-        "name",
-        "version",
-        "publisher",
-        "description",
-        "category",
-        "kelirVersion",
-        "definitions",
-        "externals",
-        "dependencies",
-        "entrypoints",
-        "checksum",
-        "signature",
-        "permissions",
-        "extensionPoints",
-        "hooks",
-        "events",
-        "settingsSchema",
-        "migrations",
-    ];
     let f = MANIFEST;
-    for name in m.keys() {
-        if !KNOWN.contains(&name.as_str()) {
-            report.warn(
-                "KS-WSP-009",
-                f,
-                &pointer(&[name]),
-                format!("`{name}` is not a KARF manifest property"),
-            );
-        }
-    }
     let string = |report: &mut Report, name: &str| -> Option<String> {
         match m.get(name) {
             None => {
@@ -320,14 +287,15 @@ fn check_manifest(
     string(report, "name");
     string(report, "publisher");
     string(report, "category");
+    // PMS's strict form: three numbers, and no pre-release or build part.
     if let Some(v) = string(report, "version")
-        && Version::parse(&v).is_err()
+        && !Version::parse(&v).is_ok_and(|v| v.pre.is_empty() && v.build.is_empty())
     {
         report.error(
             "KS-WSP-014",
             f,
             "/version",
-            format!("`{v}` is not a SemVer 2.0.0 version"),
+            format!("`{v}` is not a version PMS takes: three numbers, as in 1.2.0"),
         );
     }
     if let Some(range) = string(report, "kelirVersion")
@@ -439,6 +407,13 @@ fn check_manifest(
         ),
     }
 
+    let dependencies: BTreeSet<&str> = m
+        .get("dependencies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.get("pluginId").and_then(Value::as_str))
+        .collect();
     let mut externals = BTreeSet::new();
     match m.get("externals") {
         None => {}
@@ -448,22 +423,36 @@ fn check_manifest(
                 let kind = item
                     .get("kind")
                     .and_then(Value::as_str)
-                    .and_then(Kind::from_name);
+                    .and_then(Kind::from_external_name);
                 let key = item.get("key").and_then(Value::as_str);
                 match (kind, key) {
                     (Some(kind), Some(key)) => {
                         let r = DefRef::new(kind, key);
+                        // PMS S14, both halves.
                         if owned.contains(&r) {
                             report.error("KS-WSP-012", f, &at, format!("{r} is both owned and external"));
                         }
-                        externals.insert(r);
+                        if !externals.insert(r.clone()) {
+                            report.error("KS-WSP-012", f, &at, format!("{r} is listed twice"));
+                        }
                     }
                     _ => report.error(
                         "KS-WSP-012",
                         f,
                         &at,
-                        "an external needs a `kind` (form, workflow, document-type, list, menu) and a `key`".into(),
+                        "an external needs a `kind` (form, workflow, documentType, list, menu) and a `key`".into(),
                     ),
+                }
+                // The part of PMS S15 a working tree can answer.
+                if let Some(owner) = item.get("pluginId").and_then(Value::as_str)
+                    && !dependencies.contains(owner)
+                {
+                    report.error(
+                        "KS-WSP-012",
+                        f,
+                        &format!("{at}/pluginId"),
+                        format!("`{owner}` is not one of the app's `dependencies`"),
+                    );
                 }
             }
         }
@@ -474,7 +463,82 @@ fn check_manifest(
             "`externals` must be an array".into(),
         ),
     }
+    check_pms(m, report);
     (owned, externals)
+}
+
+/// Kelir's PMS 1.1.0 meta-schema, as its specification holds it at the pinned
+/// commit (`scripts/pms.sh`). Kelir ships it in no crate.
+const PMS_META_SCHEMA: &str = include_str!("pms-meta-v1.1.0.json");
+
+fn pms() -> &'static jsonschema::Validator {
+    static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
+    VALIDATOR.get_or_init(|| {
+        let schema: Value =
+            serde_json::from_str(PMS_META_SCHEMA).expect("the copied PMS meta-schema is JSON");
+        // Its `hooks` items are LHCS's, which Kelir's crate holds.
+        kelir_schema::hook::compile_with_lhcs(&schema)
+    })
+}
+
+/// PMS S1: what the meta-schema refuses and KARF's own rules above did not
+/// already report at the same place.
+fn check_pms(m: &Map<String, Value>, report: &mut Report) {
+    let f = MANIFEST;
+    let manifest = Value::Object(m.clone());
+    for e in pms().iter_errors(&manifest) {
+        let mut at = e.instance_path().to_string();
+        if let jsonschema::error::ValidationErrorKind::Required { property } = e.kind()
+            && let Some(name) = property.as_str()
+        {
+            at.push_str(&pointer(&[name]));
+        }
+        // A manifest that lists no definition must have entrypoints, which an
+        // app has none of. A new app is in that state until its first file.
+        if e.schema_path().to_string().starts_with("/else") {
+            if m.get("definitions").is_some_and(Value::is_object) {
+                report.warn(
+                    "KS-VAL-111",
+                    f,
+                    "/definitions",
+                    "the app lists no definition yet; PMS refuses a package without one".into(),
+                );
+            }
+            continue;
+        }
+        // Each property PMS does not name, at its own place.
+        let places = match e.kind() {
+            jsonschema::error::ValidationErrorKind::AdditionalProperties { unexpected } => {
+                unexpected
+                    .iter()
+                    .map(|name| {
+                        (
+                            format!("{at}{}", pointer(&[name])),
+                            format!("PMS 1.1.0 has no property `{name}` here"),
+                        )
+                    })
+                    .collect()
+            }
+            _ => vec![(at, format!("PMS 1.1.0 refuses it: {e}"))],
+        };
+        for (at, message) in places {
+            let told = report
+                .violations
+                .iter()
+                .any(|v| v.file == f && v.severity == Severity::Error && v.pointer == at);
+            if told {
+                continue;
+            }
+            report.violations.push(Violation {
+                code: "KS-VAL-110",
+                severity: Severity::Error,
+                file: f.into(),
+                pointer: at,
+                kelir_code: Some("S1".into()),
+                message,
+            });
+        }
+    }
 }
 
 /// R-2 and R-3: what the five folders hold.
@@ -1415,9 +1479,143 @@ mod tests {
             "{codes:?}"
         );
         assert!(
-            codes.contains(&("KS-WSP-009", "/author", Severity::Warning)),
+            codes.contains(&("KS-VAL-110", "/author", Severity::Error)),
             "{codes:?}"
         );
+        // Each place is told once: KARF's message stands where both refuse.
+        let mut places: Vec<_> = codes.iter().map(|c| c.1).collect();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), codes.len(), "{codes:?}");
+    }
+
+    /// The manifest of [`Fixture::new`], changed by `change`, and what
+    /// `validate` says of the manifest.
+    fn manifest_with(change: impl FnOnce(&mut Value)) -> Vec<(&'static str, String, Severity)> {
+        let f = Fixture::new();
+        let mut m: Value =
+            serde_json::from_slice(&fs::read(f.root().join(MANIFEST)).unwrap()).unwrap();
+        change(&mut m);
+        f.manifest(m);
+        validate(f.root())
+            .violations
+            .into_iter()
+            .filter(|v| v.file == MANIFEST)
+            .map(|v| (v.code, v.pointer, v.severity))
+            .collect()
+    }
+
+    #[test]
+    fn the_manifest_is_judged_by_pms_1_1_0() {
+        let e = |code, at: &str| (code, at.to_string(), Severity::Error);
+        assert_eq!(manifest_with(|_| {}), []);
+        // What PMS allows and KARF does not forbid.
+        assert_eq!(
+            manifest_with(|m| {
+                m["assets"] = json!({ "icon": "icon.svg" });
+                m["dependencies"] = json!([{ "pluginId": "core", "version": ">=1.0.0" }]);
+                m["externals"] = json!([
+                    { "kind": "documentType", "key": "INVOICE", "pluginId": "core" },
+                    { "kind": "menu", "key": "home" }
+                ]);
+            }),
+            []
+        );
+        for (change, want) in [
+            (
+                Box::new(|m: &mut Value| m["category"] = json!("PROCUREMENT"))
+                    as Box<dyn FnOnce(&mut Value)>,
+                e("KS-VAL-110", "/category"),
+            ),
+            // A pre-release is SemVer, and not PMS's strict form.
+            (
+                Box::new(|m: &mut Value| m["version"] = json!("1.0.0-rc.1")),
+                e("KS-WSP-014", "/version"),
+            ),
+            (
+                Box::new(|m: &mut Value| m["$schema"] = json!("https://example.invalid/pms.json")),
+                e("KS-VAL-110", "/$schema"),
+            ),
+            (
+                Box::new(|m: &mut Value| m["dependencies"] = json!([{ "pluginId": "core" }])),
+                e("KS-VAL-110", "/dependencies/0/version"),
+            ),
+            // The proposal's spelling, which PMS did not take.
+            (
+                Box::new(|m: &mut Value| {
+                    m["externals"] = json!([{ "kind": "document-type", "key": "INVOICE" }]);
+                }),
+                e("KS-WSP-012", "/externals/0"),
+            ),
+            (
+                Box::new(|m: &mut Value| {
+                    m["externals"] = json!([{ "kind": "menu", "key": "home", "note": "x" }]);
+                }),
+                e("KS-VAL-110", "/externals/0/note"),
+            ),
+            // S14: listed twice.
+            (
+                Box::new(|m: &mut Value| {
+                    m["externals"] = json!([
+                        { "kind": "menu", "key": "home" },
+                        { "kind": "menu", "key": "home" }
+                    ]);
+                }),
+                e("KS-WSP-012", "/externals/1"),
+            ),
+            // S15, as far as a working tree answers it.
+            (
+                Box::new(|m: &mut Value| {
+                    m["externals"] = json!([{ "kind": "menu", "key": "home", "pluginId": "core" }]);
+                }),
+                e("KS-WSP-012", "/externals/0/pluginId"),
+            ),
+        ] {
+            let got = manifest_with(change);
+            assert!(got.contains(&want), "{want:?} is not in {got:?}");
+        }
+    }
+
+    #[test]
+    fn pms_takes_only_a_type_code_in_capitals() {
+        let f = Fixture::new();
+        let mut m: Value =
+            serde_json::from_slice(&fs::read(f.root().join(MANIFEST)).unwrap()).unwrap();
+        m["definitions"]["documentTypes"] = json!(["pr"]);
+        f.manifest(m);
+        let report = validate(f.root());
+        assert!(
+            report.violations.iter().any(|v| v.code == "KS-VAL-110"
+                && v.pointer == "/definitions/documentTypes/0"
+                && v.kelir_code.as_deref() == Some("S1")),
+            "{:?}",
+            report.violations
+        );
+    }
+
+    #[test]
+    fn an_app_with_no_definition_yet_is_warned_of() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(MANIFEST),
+            canonical::to_bytes(
+                None,
+                &json!({
+                    "category": "FEATURE", "definitions": {},
+                    "kelirVersion": ">=1.0.0 <2.0.0", "manifestVersion": "1.1.0", "name": "New",
+                    "pluginId": "new-app", "publisher": "GAWS IT", "version": "0.1.0"
+                }),
+            ),
+        )
+        .unwrap();
+        let report = validate(dir.path());
+        let got: Vec<_> = report
+            .violations
+            .iter()
+            .map(|v| (v.code, v.pointer.as_str(), v.severity))
+            .collect();
+        assert_eq!(got, [("KS-VAL-111", "/definitions", Severity::Warning)]);
+        assert!(report.ok(false));
     }
 
     #[test]

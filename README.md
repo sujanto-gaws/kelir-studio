@@ -96,6 +96,7 @@ The tools that make the outputs above:
   - ADR-0007: `apply` writes only drafts, and `publish` makes every live change.
   - ADR-0008: the CLI works only with Kelir 1.x.
   - ADR-0009: the UI uses Kelir's frontend stack.
+  - ADR-0010: the Action installs a released CLI, and Phase 4 is built on a pinned Kelir.
 
 ## Licence
 

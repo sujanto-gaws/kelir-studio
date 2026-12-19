@@ -111,7 +111,7 @@ Each table has the phase that delivers the requirement (plan §5).
 | FR-ENV-002 | `kelir login --env <name>` shall authenticate interactively through Kelir's login, prompting for the password without echo, and store only the refresh token in the OS keychain. | Must | 1 |
 | FR-ENV-003 | The access token shall be held in memory only and refreshed transparently on expiry, rotating the stored refresh token as Kelir rotates it. | Must | 1 |
 | FR-ENV-004 | `kelir logout --env <name>` shall revoke the session at Kelir where Kelir supports it and delete the keychain entry. | Must | 1 |
-| FR-ENV-005 | Non-interactive use shall take a token from `KELIR_TOKEN_<ENV>` (upper-cased, `-` → `_`), else `KELIR_TOKEN`, else `--token-stdin` (requires K2). Until K2, it shall log in with `KELIR_USERNAME` and `KELIR_PASSWORD` once per process. No secret shall ever be accepted as a flag value. | Must | 4 |
+| FR-ENV-005 | Non-interactive use shall take a token from `KELIR_TOKEN_<ENV>` (upper-cased, `-` → `_`), else `KELIR_TOKEN`, else `--token-stdin` (requires K2). Until K2, it shall log in with `KELIR_USERNAME` and `KELIR_PASSWORD` once per process. No secret shall ever be accepted as a flag value. *(2026-12-19: K2 merged in Kelir on 2026-12-18 as a service account's API token, `kelir_sat_…`, which always expires. No Kelir release has it yet, so a released Kelir still takes the username and password; ADR-0010.)* | Must | 4 |
 | FR-ENV-009 | Token refresh shall be serialised per tenant and host across processes with an OS file lock, re-reading the stored refresh token after taking the lock, because Kelir revokes every session of a user whose rotated refresh token is replayed. | Must | 1 |
 | FR-ENV-010 | Login shall send the environment's tenant as `tenantCode` when `GET /deployment` reports a multi-tenant instance. | Must | 1 |
 | FR-ENV-006 | Before any other call to a target, the studio shall read Kelir's version and refuse versions below 1.0.0, at or above 2.0.0, or outside the manifest's `kelirVersion` range, with exit code 7. | Must | 1 |
@@ -192,7 +192,7 @@ Each table has the phase that delivers the requirement (plan §5).
 | ID | Requirement | Priority | Phase |
 |---|---|---|---|
 | FR-PKG-001 | `kelir package` shall produce `<pluginId>-<version>.kelir`, a zip of the manifest and definition files with stable entry order and timestamps, so the same commit always yields the same bytes. | Must | 4 |
-| FR-PKG-002 | It shall set the manifest `checksum` per the Application Repository Format §7 (SHA-256 over the sorted file listing, manifest excluded). | Must | 4 |
+| FR-PKG-002 | It shall set the manifest `checksum` per the Application Repository Format §7 (SHA-256 over the sorted file listing, ~~manifest excluded~~ the manifest included as PMS 1.1.0 §2.1 hashes it; *changed 2026-12-19, ADR-0010*). | Must | 4 |
 | FR-PKG-003 | `kelir package --sign <key>` shall add a minisign (Ed25519) signature over the checksum. | Should | 4 |
 | FR-PKG-004 | `kelir verify <file>` shall check checksums and, given a public key, the signature. | Must | 4 |
 | FR-PKG-005 | Packaging shall refuse a manifest `version` equal to or lower than one already tagged in git for the app. | Should | 4 |
@@ -219,7 +219,7 @@ Each table has the phase that delivers the requirement (plan §5).
 
 | ID | Requirement | Priority | Phase |
 |---|---|---|---|
-| FR-CI-001 | The action shall install a pinned CLI version, verifying its checksum. | Must | 4 |
+| FR-CI-001 | The action shall install a pinned CLI version, verifying its checksum. *(2026-12-19: from a release of this repository, built when a `v*` tag is pushed; ADR-0010.)* | Must | 4 |
 | FR-CI-002 | Mode `validate` shall run `kelir fmt --check` and `kelir validate` with no secrets. | Must | 4 |
 | FR-CI-003 | Mode `plan` shall run `kelir plan`, upload the JSON plan as an artefact, and post or update one PR comment with the markdown plan. | Must | 4 |
 | FR-CI-004 | Mode `apply` shall apply a plan artefact produced from the same commit when one is given, else plan and apply; optionally publish. | Must | 4 |

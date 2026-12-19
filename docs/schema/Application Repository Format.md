@@ -204,10 +204,10 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 
 | Property | Type | Kelir field | Rule |
 |---|---|---|---|
-| `typeCode` | string ≤ 64 | `typeCode` | REQUIRED; immutable; case exactly as sent to Kelir |
-| `name` | string | `name` | REQUIRED |
+| `typeCode` | string ≤ 60 | `typeCode` | REQUIRED; immutable; case exactly as sent to Kelir. A letter, then letters, digits and `_`, judged in capitals |
+| `name` | string ≤ 200 | `name` | REQUIRED |
 | `description` ⁿ | string | `description` | OPTIONAL |
-| `category` ⁿ | string | `category` | OPTIONAL |
+| `category` ⁿ | string ≤ 64 | `category` | OPTIONAL. `^[A-Z][A-Z0-9_]*$` |
 | **`formKey`** ⁿ | string | `formId` | OPTIONAL. Resolved at publish to the latest `PUBLISHED` revision of that form |
 | **`listKey`** ⁿ | string | `listId` | OPTIONAL. Kelir checks only that the list exists, not its status |
 | `defaultSecurityLevel` | enum | `defaultSecurityLevel` | OPTIONAL. `PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, `RESTRICTED` |
@@ -223,6 +223,8 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 | `numberingRule.sequenceScope` | enum | `sequenceScope` | REQUIRED. DTDS §3 values |
 | `numberingRule.sequencePadding` | integer 1–20 | `sequencePadding` | REQUIRED by R-15 (Kelir returns it; default 6) |
 | `numberingRule.gapPolicy` | enum | `gapPolicy` | REQUIRED by R-15. `GAPLESS` or `ALLOW_GAPS` |
+
+**Kelir's own rules** *(2026-12-19)*. Beside this table, `validate` applies what Kelir checks when it creates a type and sets its numbering rule: the lengths and grammar above, a binding's window that closes before it opens, two bindings at one priority, and a template without `{sequence}`, with a placeholder Kelir does not know, or by department without `{department}`. Each is `KS-VAL-100` with Kelir's code in `kelirCode`. Kelir holds these rules in its backend, not in `kelir-schema`, so the studio writes them again, and the parity test compares the two on a real Kelir. DTDS's meta-schema is not applied: a file here is the API's body, not DTDS's aggregate.
 
 - **R-21** `retentionPolicyId` is not a KARF property; a remote document type that sets it cannot be pulled in v1 (`KS-PULL-009`, K11).
 - **R-22** `numberingRule.nextSequence` MUST NOT appear: it is the tenant's running counter, not configuration, and it differs per tenant (`KS-WSP-009`). Kelir keeps counters in a separate table, so omitting it resets nothing; the server-owned `id`, `documentTypeId`, `sequenceKey` and `isActive` are likewise never written.

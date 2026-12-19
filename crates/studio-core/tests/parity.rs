@@ -34,8 +34,13 @@ fn kind_of(case: &Value) -> Kind {
     Kind::from_name(case["kind"].as_str().unwrap()).unwrap()
 }
 
+/// The file a case stands for. A form's or a workflow's case holds the
+/// `definition`; a document type's holds the whole file (KARF §5.3).
 fn body_of(case: &Value) -> Map<String, Value> {
-    Map::from_iter([("definition".to_string(), case["definition"].clone())])
+    match kind_of(case) {
+        Kind::DocumentType => case["definition"].as_object().expect("a file").clone(),
+        _ => Map::from_iter([("definition".to_string(), case["definition"].clone())]),
+    }
 }
 
 fn cli(case: &Value) -> Refused {
@@ -61,7 +66,7 @@ fn the_cli_agrees_with_kelirs_recorded_answers() {
         assert_eq!(cli(case), recorded, "{}: {}", case["id"], case["note"]);
     }
     // A corpus of one verdict would prove nothing.
-    for kind in ["form", "workflow"] {
+    for kind in ["form", "workflow", "document-type"] {
         for accepted in [true, false] {
             assert!(
                 cases.iter().any(|c| c["kind"] == kind
@@ -77,6 +82,8 @@ struct Kelir {
     http: Client,
     base: String,
     token: String,
+    /// A live workflow for a document type's bindings to name.
+    bound: tokio::sync::OnceCell<String>,
 }
 
 impl Kelir {
@@ -101,13 +108,22 @@ impl Kelir {
             .as_str()
             .unwrap_or_else(|| panic!("login was refused: {answer}"))
             .to_string();
-        Kelir { http, base, token }
+        Kelir {
+            http,
+            base,
+            token,
+            bound: tokio::sync::OnceCell::new(),
+        }
     }
 
     async fn post(&self, path: &str, body: &Value) -> (StatusCode, Value) {
+        self.send(reqwest::Method::POST, path, body).await
+    }
+
+    async fn send(&self, method: reqwest::Method, path: &str, body: &Value) -> (StatusCode, Value) {
         let answer = self
             .http
-            .post(format!("{}{path}", self.base))
+            .request(method, format!("{}{path}", self.base))
             .bearer_auth(&self.token)
             .json(body)
             .send()
@@ -117,8 +133,91 @@ impl Kelir {
         (status, answer.json().await.unwrap_or(Value::Null))
     }
 
+    /// The pointers and codes of a 422's details, each path under `prefix`.
+    fn details(
+        key: &str,
+        case: &Value,
+        prefix: &str,
+        status: StatusCode,
+        answer: &Value,
+    ) -> Refused {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{key}: {answer}");
+        let details = answer["error"]["details"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key}: no details in {answer}"));
+        assert!(!details.is_empty(), "{key}: {answer}");
+        details
+            .iter()
+            .map(|d| {
+                let path = format!("{prefix}{}", d["path"].as_str().unwrap());
+                (
+                    kelir_rules::pointer_of(&body_of(case), &path),
+                    d["code"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// The id of a live workflow, made once from the corpus's first accepted one.
+    async fn bound_workflow(&self) -> &str {
+        self.bound
+            .get_or_init(|| async {
+                let cases = cases();
+                let flow = cases
+                    .iter()
+                    .find(|c| {
+                        c["kind"] == "workflow" && c["refused"].as_array().unwrap().is_empty()
+                    })
+                    .expect("an accepted workflow");
+                let request = json!({ "workflowKey": "parity_bound", "name": "bound",
+                                      "definition": flow["definition"] });
+                let (status, answer) = self.post("/workflow/definitions", &request).await;
+                assert_eq!(status, StatusCode::CREATED, "{answer}");
+                let id = answer["data"]["id"].as_str().expect("an id").to_string();
+                let path = format!("/workflow/definitions/{id}/publication");
+                let (status, answer) = self.post(&path, &json!({})).await;
+                assert!(status.is_success(), "{answer}");
+                id
+            })
+            .await
+    }
+
+    /// What Kelir refuses of a document type's file: when the type is created,
+    /// or, if it was, when its numbering rule is set. Kelir takes them in two
+    /// requests, so a case is wrong in one of the two.
+    async fn refuses_type(&self, key: &str, case: &Value) -> Refused {
+        let file = body_of(case);
+        let mut request = file.clone();
+        let rule = request.remove("numberingRule");
+        if let Some(Value::Array(bindings)) = request.get_mut("workflows") {
+            let id = self.bound_workflow().await;
+            for binding in bindings {
+                let binding = binding.as_object_mut().expect("a binding");
+                binding.remove("workflowKey");
+                binding.insert("workflowDefinitionId".into(), json!(id));
+            }
+        }
+        let (status, answer) = self.post("/document-types", &Value::Object(request)).await;
+        if status != StatusCode::CREATED {
+            return Self::details(key, case, "", status, &answer);
+        }
+        let Some(rule) = rule else {
+            return Refused::new();
+        };
+        let id = answer["data"]["id"].as_str().expect("an id");
+        let path = format!("/document-types/{id}/numbering-rule");
+        let (status, answer) = self.send(reqwest::Method::PUT, &path, &rule).await;
+        if status.is_success() {
+            return Refused::new();
+        }
+        Self::details(key, case, "numberingRule.", status, &answer)
+    }
+
     /// What Kelir refuses: at save, or at publish if it saved.
     async fn refuses(&self, key: &str, case: &Value) -> Refused {
+        if kind_of(case) == Kind::DocumentType {
+            return self.refuses_type(key, case).await;
+        }
         let definition = &case["definition"];
         let (create, publish) = match kind_of(case) {
             Kind::Form => ("/rad/forms", "publish"),

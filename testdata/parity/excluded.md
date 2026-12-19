@@ -11,6 +11,9 @@ The case `wf_dead_role` holds this line: Kelir refuses it at publish, and the CL
 
 Not compared at all:
 
-- **Document types** and the **manifest**: `kelir-schema` has no validator for either yet ([#12](https://github.com/sujanto-gaws/kelir-studio/issues/12), [#13](https://github.com/sujanto-gaws/kelir-studio/issues/13)).
+- **The manifest**: it is judged by Kelir's PMS 1.1.0 meta-schema itself, copied from the pinned commit, and Kelir has no route that takes a manifest yet.
+- **A document type wrong both in itself and in its numbering rule.** Kelir takes the two in separate requests and never reaches the rule of a type it refused, so each case is wrong in one. The CLI reports both.
+- **A document type's enumerations and JSON types** (`defaultSecurityLevel`, `status`, `sequenceScope`, `gapPolicy`): Kelir refuses them while reading the request, without a rule code, and KARF's property table refuses them under its own.
+- **A numbering rule's `nextSequence`**: KARF forbids it in a file (R-22).
 - **Lists** and **menus**: KARF's own property tables check them, and Kelir has no shared validator for them.
 - **Keys, names and sizes** around a definition (`formKey`, `title`, the 1 MiB bound): KARF checks them under its own codes.

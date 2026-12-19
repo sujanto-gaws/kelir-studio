@@ -389,7 +389,7 @@ fn a_pulled_app_validates_offline() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("not checked offline: dtds, role liveness"),
+        stdout.contains("not checked offline: role liveness"),
         "{stdout}"
     );
 
@@ -398,7 +398,10 @@ fn a_pulled_app_validates_offline() {
     assert_eq!(report["schema"], "kelir-studio/validate@1");
     assert_eq!(report["ok"], true);
     assert_eq!(report["counts"], json!({ "error": 0, "warning": 0 }));
-    assert_eq!(report["deferred"][0], "dtds");
+    assert_eq!(
+        report["deferred"],
+        json!(["role liveness", "department liveness", "lookup data"])
+    );
 }
 
 #[test]

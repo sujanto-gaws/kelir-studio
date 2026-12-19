@@ -31,19 +31,26 @@ pub struct Refusal {
     pub message: String,
 }
 
-/// What Kelir refuses in this file's `definition` without reading a tenant.
-/// Empty for a kind `kelir-schema` has no validator for.
+/// What Kelir refuses in this file without reading a tenant: a form's or a
+/// workflow's `definition` by `kelir-schema`, and a document type by Kelir's
+/// rules as [`crate::document_type_rules`] holds them. Empty for a list or a
+/// menu, which Kelir has no such rules for.
 ///
 /// Kelir runs its publish checks only on a definition its save checks accept,
 /// and so does this.
 pub fn check(kind: Kind, body: &Map<String, Value>) -> Vec<Refusal> {
+    match kind {
+        Kind::Form | Kind::Workflow => {}
+        Kind::DocumentType => return crate::document_type_rules::check(body),
+        Kind::List | Kind::Menu => return Vec::new(),
+    }
     let Some(definition) = body.get("definition") else {
         return Vec::new();
     };
     let mut details = match kind {
         Kind::Form => jfss::validate_definition(definition),
         Kind::Workflow => jwss::validate_definition(definition),
-        Kind::DocumentType | Kind::List | Kind::Menu => return Vec::new(),
+        _ => unreachable!("returned above"),
     };
     if details.is_empty() {
         details = match kind {

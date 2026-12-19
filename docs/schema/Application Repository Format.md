@@ -316,12 +316,12 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 
 A package is an app at one version, bundled so it can be verified and installed elsewhere.
 
-- **R-29** File name `<pluginId>-<version>.kelir`. Format: ZIP (deflate), entries in byte order of their path, every entry timestamp `1980-01-01T00:00:00`, no extra fields, Unix permissions `0644`. The same app content always yields the same bytes.
+- **R-29** File name `<pluginId>-<version>.kelir`. Format: ZIP (deflate), entries in byte order of their path, every entry timestamp `1980-01-01T00:00:00`, no extra fields, Unix permissions `0644`. The same app content always yields the same bytes. *(2026-12-19, as built: deflate at level 6 by one compressor written in Rust, so the bytes do not depend on the system. A test holds the test app's package to one SHA-256 on Linux and Windows. A later release that changes the compressor may write other bytes for the same content; the checksum of R-31 is of the content and does not change, and `kelir verify` never compares compressed bytes.)*
 - **R-30** Contents: `plugin.json` with `checksum` (and optionally `signature`) set, and every definition file listed in `definitions`, at the same relative paths, in canonical form. Nothing else.
 - **R-31** **Checksum**, as [PMS 1.1.0 §2.1](https://github.com/sujanto-gaws/kelir/blob/main/docs/schema/Plugin%20Manifest%20Schema.md) computes it *(changed 2026-12-19, ADR-0010: the manifest is now in it)*. Build the *listing*: for each file of the package, `plugin.json` included, one line `<lowercase hex sha256><two spaces><path>\n`, paths relative to the app root with `/` separators, lines sorted by path in byte order. A definition file's digest is of its bytes. **`plugin.json`'s digest is of the manifest, not of its bytes**: the SHA-256 of what RFC 8785 (JCS) yields for the manifest with its two top-level members `checksum` and `signature` removed, and nothing else removed or added. Then `checksum = "sha256:" + hex(sha256(listing))`. (This is the `sha256sum` format, so standard tools check every line but the manifest's.) ~~For each file except `plugin.json`~~: a package whose name, version or `kelirVersion` was changed after it was built now fails verification.
 - **R-32** **Signature.** A minisign (Ed25519) signature over the UTF-8 bytes of the `checksum` string, stored as the base64 of the minisign signature file, trusted comment `pluginId=<id> version=<v>`.
-- **R-33** Verification recomputes R-31 from the package entries and compares; then, if required or present, verifies R-32 against the environment's `signingKeys`.
-- **R-34** A `version` once packaged is immutable (PMS "Immutable per Version"): a different listing under the same `pluginId@version` is refused by `kelir package` when the git tag `<pluginId>@<version>` already exists.
+- **R-33** Verification recomputes R-31 from the package entries and compares; then, if required or present, verifies R-32 against the environment's `signingKeys`. *(2026-12-19)* Before either, it refuses a file that two readers could unpack differently (`KS-PKG-605`): an entry that is not the manifest or a file it lists, a listed file that is missing, a directory or a link, a name that is there twice, an entry whose name in the ZIP's directory differs from the one before its data, a ZIP64 archive, and an entry that unpacks to more than 32 MiB.
+- **R-34** A `version` once packaged is immutable (PMS "Immutable per Version"): a different listing under the same `pluginId@version` is refused by `kelir package` when the git tag `<pluginId>@<version>` already exists. *(2026-12-19, as built with FR-PKG-005)* A package is of a commit, so the tree must be clean unless `--allow-dirty` (`KS-PKG-607`). Where the tag `<pluginId>@<version>` exists, only its own commit, clean, builds that version again; anywhere else, a version at or below the highest tagged one is refused (`KS-PKG-604`).
 
 R-31 and R-32 were proposed into PMS 1.1.0 with K7. PMS 1.1.0 took R-32 as written, and R-31 with the manifest added.
 
@@ -371,5 +371,12 @@ PMS 1.1.0 §2.1 lists points that neither it nor Kelir's ADR-0055 settles, "for 
 | `KS-VAL-132` | R-35 | A type code not in capitals (warning) |
 | `KS-VAL-140` | R-25 | List column or filter the renderer will not accept |
 | `KS-VAL-150` / `151` | R-26 / R-27 | Menu cycle or depth; menu route names an unknown list |
+| `KS-PKG-601` | R-30 | A file to package is not in canonical form |
+| `KS-PKG-602` | §7.1 | A package's manifest has a byte-order mark, a member twice, or no `pluginId`, `version` or `checksum` |
+| `KS-PKG-603` | R-33 | The checksum does not hold |
+| `KS-PKG-604` | R-34 | The version is already tagged, or lower than a tagged one |
+| `KS-PKG-605` | R-30, R-33 | Not a package: an entry too many or too few, or one two readers could take differently |
+| `KS-PKG-606` | §3.1 | The app lists no definition, and PMS takes no empty package |
+| `KS-PKG-607` | R-34 | The tree differs from the last commit, or is in no repository |
 
 The full catalogue is in [System Design §14](../design/01.%20System%20Design%20Document.md).

@@ -1,6 +1,7 @@
 //! The `kelir` command (CLI Specification).
 
 mod apply;
+mod package;
 mod plan;
 
 use std::collections::BTreeSet;
@@ -241,6 +242,23 @@ enum Command {
         /// Write without asking
         #[arg(long)]
         auto_approve: bool,
+    },
+    /// Bundle the app at its version into one file that can be checked anywhere
+    ///
+    /// Example: kelir package --out dist
+    Package {
+        /// Where to write <pluginId>-<version>.kelir (default: the app root)
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Package the files as they are, committed or not
+        #[arg(long)]
+        allow_dirty: bool,
+    },
+    /// Check that a package's content is what its checksum says
+    Verify {
+        /// A file `kelir package` wrote
+        #[arg(value_name = "PACKAGE")]
+        package: PathBuf,
     },
     /// Serve this app's files to the studio in a browser, on this machine only
     ///
@@ -485,6 +503,8 @@ async fn run(cli: Cli) -> Result<u8> {
             new,
             dry_run,
         } => rename(&cli, &DefRef::new(*kind, old.clone()), new, *dry_run),
+        Command::Package { out, allow_dirty } => package::build(&cli, out.as_deref(), *allow_dirty),
+        Command::Verify { package } => package::verify(&cli, package),
         Command::Studio { port, no_open } => studio(&cli, *port, *no_open).await,
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
         Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),

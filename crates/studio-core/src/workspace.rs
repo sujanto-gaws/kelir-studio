@@ -64,6 +64,18 @@ impl App {
         Ok(app)
     }
 
+    /// An app that is only its manifest, such as a package's (KARF §7).
+    pub fn from_manifest(manifest: Map<String, Value>) -> Result<App> {
+        let app = App {
+            root: PathBuf::new(),
+            manifest,
+        };
+        app.plugin_id()?;
+        app.definitions()?;
+        app.externals()?;
+        Ok(app)
+    }
+
     /// A new app at `root` that exists only in memory until something is
     /// written: `save_manifest` creates `plugin.json`.
     pub fn create(root: &Path, opts: &InitOptions) -> Result<App> {

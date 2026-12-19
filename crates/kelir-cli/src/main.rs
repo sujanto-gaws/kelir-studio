@@ -90,6 +90,8 @@ struct Cli {
 enum Format {
     Text,
     Json,
+    /// A plan as one pull-request comment; `plan` only.
+    Markdown,
 }
 
 #[derive(Subcommand)]
@@ -300,7 +302,7 @@ fn main() -> ExitCode {
 fn report_error(e: &KsError, format: Format) {
     match format {
         Format::Json => println!("{}", e.to_json()),
-        Format::Text => {
+        Format::Text | Format::Markdown => {
             let mut where_ = String::new();
             if let Some(file) = &e.file {
                 where_ = format!(
@@ -366,6 +368,13 @@ async fn run(cli: Cli) -> Result<u8> {
                 || json!({ "schema": "kelir-studio/init@1", "pluginId": id, "dir": dir.display().to_string() }),
             );
             Ok(0)
+        }
+        command if cli.format == Format::Markdown && !matches!(command, Command::Plan { .. }) => {
+            Err(KsError::new(
+                "KS-USAGE-018",
+                "`--format markdown` is for `kelir plan`, whose output a pull request shows",
+            )
+            .with_hint("use `--format text` or `--format json` here"))
         }
         Command::Login { .. } | Command::Logout | Command::Studio { .. } if cli.token_stdin => {
             Err(KsError::new(
@@ -486,8 +495,8 @@ async fn run(cli: Cli) -> Result<u8> {
 fn say(cli: &Cli, text: &str, json: impl FnOnce() -> Value) {
     match cli.format {
         Format::Json => println!("{}", json()),
-        Format::Text if !cli.quiet => println!("{text}"),
-        Format::Text => {}
+        Format::Text | Format::Markdown if !cli.quiet => println!("{text}"),
+        Format::Text | Format::Markdown => {}
     }
 }
 
@@ -1097,8 +1106,8 @@ fn print_violations(cli: &Cli, report: &validation::Report, strict: bool) {
     let ok = report.ok(strict);
     match cli.format {
         Format::Json => println!("{}", report.to_json(strict)),
-        Format::Text if cli.quiet && ok => {}
-        Format::Text => {
+        Format::Text | Format::Markdown if cli.quiet && ok => {}
+        Format::Text | Format::Markdown => {
             for v in &report.violations {
                 let at = if v.pointer.is_empty() {
                     String::new()
@@ -1147,7 +1156,7 @@ fn fmt_command(cli: &Cli, check: bool, paths: &[PathBuf]) -> Result<u8> {
                         "errors": errors })
             );
         }
-        Format::Text => {
+        Format::Text | Format::Markdown => {
             for e in &report.errors {
                 report_error(e, Format::Text);
             }

@@ -58,6 +58,14 @@ jobs:
       - name: kelir --version
         run: cargo run --locked --package kelir-cli -- --version
 
+      # KARF R-32 against the tool whose format it is, both ways.
+      - name: Signatures agree with the minisign tool
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          scripts/signing.sh
+
   ui:
     # The studio's pages, and a browser on a `kelir` that has them built in.
     # Windows is left to the Rust jobs: the pages are the same there.

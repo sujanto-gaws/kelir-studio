@@ -21,6 +21,7 @@ pub mod range;
 pub mod read;
 pub mod remote;
 pub mod secret;
+pub mod signature;
 pub mod validate;
 pub mod workspace;
 

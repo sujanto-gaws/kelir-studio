@@ -24,14 +24,8 @@ use crate::range::Range;
 use crate::workspace::{MANIFEST, is_inside};
 use studio_rules::escape;
 
-/// What validation cannot check: document types, for which `kelir-schema` has
-/// no validator, and what needs the tenant.
-pub const DEFERRED: [&str; 4] = [
-    "dtds",
-    "role liveness",
-    "department liveness",
-    "lookup data",
-];
+/// What validation cannot check: what needs the tenant.
+pub const DEFERRED: [&str; 3] = ["role liveness", "department liveness", "lookup data"];
 
 /// KARF §5's bound on a JFSS or JWSS body, in canonical bytes.
 const MAX_BODY: usize = 1024 * 1024;
@@ -652,6 +646,13 @@ fn check_manifest_matches_files(owned: &BTreeSet<DefRef>, loaded: &[Loaded], rep
 fn check_definition(l: &Loaded, known: &BTreeSet<DefRef>, report: &mut Report) {
     check_shape(l, report);
     for refusal in kelir_rules::check(l.r.kind, &l.body) {
+        // A place KARF's own table already refused is told once.
+        let told = report.violations.iter().any(|v| {
+            v.file == l.path && v.severity == Severity::Error && v.pointer == refusal.pointer
+        });
+        if told {
+            continue;
+        }
         report.violations.push(Violation {
             code: studio_rules::KELIR_REFUSES,
             severity: Severity::Error,
@@ -1035,7 +1036,7 @@ fn check_shape(l: &Loaded, report: &mut Report) {
             Field::req("definition", Object(None)),
         ],
         Kind::DocumentType => &[
-            Field::req("typeCode", Str(Some(64))),
+            Field::req("typeCode", Str(Some(60))),
             Field::req("name", Str(None)),
             Field::opt("description", Str(None)),
             Field::opt("category", Str(None)),
@@ -1747,6 +1748,39 @@ mod tests {
             ]);
         });
         assert!(f.codes().contains(&c("KS-VAL-130", pr, "/workflows")));
+    }
+
+    #[test]
+    fn a_document_type_is_judged_by_kelirs_rules_and_each_place_told_once() {
+        let f = Fixture::new();
+        f.edit(Kind::DocumentType, "PR", |v| {
+            v["category"] = json!("Procurement");
+            // KARF's table refuses these two as well.
+            v["targetEntityType"] = json!("DOCUMENT");
+            v["numberingRule"] = json!({
+                "ruleTemplate": "PR-{year}", "sequenceScope": "YEAR",
+                "sequencePadding": 21, "gapPolicy": "GAPLESS"
+            });
+        });
+        let got: Vec<_> = validate(f.root())
+            .violations
+            .into_iter()
+            .map(|v| (v.code, v.pointer, v.kelir_code))
+            .collect();
+        let kelir = |at: &str, code: &str| ("KS-VAL-100", at.to_string(), Some(code.to_string()));
+        assert_eq!(
+            got,
+            [
+                kelir("/category", "INVALID_FORMAT"),
+                kelir("/numberingRule/ruleTemplate", "MISSING_SEQUENCE"),
+                (
+                    "KS-WSP-014",
+                    "/numberingRule/sequencePadding".to_string(),
+                    None
+                ),
+                ("KS-WSP-014", "/targetEntityType".to_string(), None),
+            ]
+        );
     }
 
     #[test]

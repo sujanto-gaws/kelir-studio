@@ -119,6 +119,20 @@ test('a reference that leads nowhere is told while typing', async ({ page, app }
   await expect(problems).not.toContainText('neither in this app')
 })
 
+test('a document type is checked by Kelir’s rules while typing', async ({ page, app }) => {
+  await page.goto(app.url)
+  await page
+    .getByRole('navigation')
+    .getByRole('button', { name: /^SUPPLIER_NOTE/ })
+    .click()
+  const editor = page.getByRole('textbox', { name: 'document-types/supplier_note.json as JSON' })
+  // Only the rules in the browser are left to find it.
+  await page.route('**/validate/body', (route) => route.abort())
+  await change(page, editor, '"name": "Supplier Note"', '"name": " "')
+  const problems = page.getByRole('region', { name: 'Problems' })
+  await expect(problems.getByRole('button', { name: /\/name · REQUIRED/ })).toBeVisible()
+})
+
 test('an outside edit reloads a file with nothing unsaved', async ({ page, app }) => {
   const editor = await openNote(page, app)
   app.edit(NOTE, `"title": "${titleOf(app)}"`, '"title": "From outside"')

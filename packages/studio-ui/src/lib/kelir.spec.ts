@@ -31,9 +31,9 @@ const refused = (kind: string, body: unknown) =>
 
 describe('Kelir’s rules in the browser', () => {
   it.each(cases)('agree with Kelir on $id', ({ kind, definition, refused: recorded }) => {
-    expect(refused(kind, { definition })).toEqual(
-      set(recorded.map((r) => `${r.pointer} ${r.code}`)),
-    )
+    // A document type's case holds the whole file; the others, its `definition`.
+    const body = kind === 'document-type' ? definition : { definition }
+    expect(refused(kind, body)).toEqual(set(recorded.map((r) => `${r.pointer} ${r.code}`)))
   })
 
   it('say nothing about what is no definition', () => {

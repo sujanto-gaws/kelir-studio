@@ -1,6 +1,7 @@
 //! The definition kinds, and Kelir's own rules for them: what the CLI and the
 //! studio's pages share, so that both give the same answer.
 
+pub mod document_type_rules;
 pub mod kelir_rules;
 pub mod model;
 

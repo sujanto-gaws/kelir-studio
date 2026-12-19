@@ -1568,5 +1568,435 @@
       ]
     },
     "refused": []
+  },
+  {
+    "id": "dt_valid",
+    "kind": "document-type",
+    "note": "every property, a binding with a window, and a numbering rule",
+    "definition": {
+      "typeCode": "PARITY_VALID",
+      "name": "Parity",
+      "workflows": [
+        {
+          "workflowKey": "parity_bound",
+          "priority": 1,
+          "validFrom": "2026-01-01",
+          "validTo": "2026-01-01"
+        },
+        {
+          "workflowKey": "parity_bound",
+          "priority": 2,
+          "conditionExpression": "{\"==\": [1, 1]}"
+        }
+      ],
+      "description": "A type.",
+      "category": "PARITY_1",
+      "defaultSecurityLevel": "CONFIDENTIAL",
+      "targetEntityType": "PARTY",
+      "status": "ACTIVE",
+      "numberingRule": {
+        "ruleTemplate": "P-{department}-{year}-{month}-{sequence}",
+        "sequenceScope": "DEPARTMENT_YEAR",
+        "sequencePadding": 4,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": []
+  },
+  {
+    "id": "dt_lower_code",
+    "kind": "document-type",
+    "note": "a code in lower case, which Kelir stores in capitals",
+    "definition": {
+      "typeCode": " parity_lower ",
+      "name": "Parity",
+      "workflows": []
+    },
+    "refused": []
+  },
+  {
+    "id": "dt_code_grammar",
+    "kind": "document-type",
+    "note": "a code that starts with a digit and holds a hyphen",
+    "definition": {
+      "typeCode": "1PARITY-CODE",
+      "name": "Parity",
+      "workflows": []
+    },
+    "refused": [
+      {
+        "pointer": "/typeCode",
+        "code": "INVALID_FORMAT"
+      }
+    ]
+  },
+  {
+    "id": "dt_code_not_ascii",
+    "kind": "document-type",
+    "note": "a code with a letter outside ASCII",
+    "definition": {
+      "typeCode": "PARITY_É",
+      "name": "Parity",
+      "workflows": []
+    },
+    "refused": [
+      {
+        "pointer": "/typeCode",
+        "code": "INVALID_FORMAT"
+      }
+    ]
+  },
+  {
+    "id": "dt_code_long",
+    "kind": "document-type",
+    "note": "a code of 61 characters",
+    "definition": {
+      "typeCode": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+      "name": "Parity",
+      "workflows": []
+    },
+    "refused": [
+      {
+        "pointer": "/typeCode",
+        "code": "TOO_LONG"
+      }
+    ]
+  },
+  {
+    "id": "dt_code_60",
+    "kind": "document-type",
+    "note": "a code of 60 characters",
+    "definition": {
+      "typeCode": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+      "name": "Parity",
+      "workflows": []
+    },
+    "refused": []
+  },
+  {
+    "id": "dt_blank",
+    "kind": "document-type",
+    "note": "a code of spaces and a name that shows nothing",
+    "definition": {
+      "typeCode": "   ",
+      "name": "​ ",
+      "workflows": []
+    },
+    "refused": [
+      {
+        "pointer": "/name",
+        "code": "REQUIRED"
+      },
+      {
+        "pointer": "/typeCode",
+        "code": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "id": "dt_name_long",
+    "kind": "document-type",
+    "note": "a name of 201 characters",
+    "definition": {
+      "typeCode": "PARITY_NAME_LONG",
+      "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "workflows": []
+    },
+    "refused": [
+      {
+        "pointer": "/name",
+        "code": "TOO_LONG"
+      }
+    ]
+  },
+  {
+    "id": "dt_category_lower",
+    "kind": "document-type",
+    "note": "a category not in capitals",
+    "definition": {
+      "typeCode": "PARITY_CATEGORY_LOWER",
+      "name": "Parity",
+      "workflows": [],
+      "category": "Procurement"
+    },
+    "refused": [
+      {
+        "pointer": "/category",
+        "code": "INVALID_FORMAT"
+      }
+    ]
+  },
+  {
+    "id": "dt_category_long",
+    "kind": "document-type",
+    "note": "a category of 65 characters",
+    "definition": {
+      "typeCode": "PARITY_CATEGORY_LONG",
+      "name": "Parity",
+      "workflows": [],
+      "category": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+    },
+    "refused": [
+      {
+        "pointer": "/category",
+        "code": "TOO_LONG"
+      }
+    ]
+  },
+  {
+    "id": "dt_category_blank",
+    "kind": "document-type",
+    "note": "a category of spaces, which is none",
+    "definition": {
+      "typeCode": "PARITY_CATEGORY_BLANK",
+      "name": "Parity",
+      "workflows": [],
+      "category": "  "
+    },
+    "refused": []
+  },
+  {
+    "id": "dt_entity",
+    "kind": "document-type",
+    "note": "a record type Kelir cannot govern",
+    "definition": {
+      "typeCode": "PARITY_ENTITY",
+      "name": "Parity",
+      "workflows": [],
+      "targetEntityType": "DOCUMENT"
+    },
+    "refused": [
+      {
+        "pointer": "/targetEntityType",
+        "code": "ENTITY_NOT_GOVERNABLE"
+      }
+    ]
+  },
+  {
+    "id": "dt_entity_long",
+    "kind": "document-type",
+    "note": "a record type of 65 characters",
+    "definition": {
+      "typeCode": "PARITY_ENTITY_LONG",
+      "name": "Parity",
+      "workflows": [],
+      "targetEntityType": "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+    },
+    "refused": [
+      {
+        "pointer": "/targetEntityType",
+        "code": "ENTITY_NOT_GOVERNABLE"
+      },
+      {
+        "pointer": "/targetEntityType",
+        "code": "TOO_LONG"
+      }
+    ]
+  },
+  {
+    "id": "dt_window",
+    "kind": "document-type",
+    "note": "a binding whose window closes before it opens",
+    "definition": {
+      "typeCode": "PARITY_WINDOW",
+      "name": "Parity",
+      "workflows": [
+        {
+          "workflowKey": "parity_bound",
+          "priority": 1,
+          "validFrom": "2026-02-01",
+          "validTo": "2026-01-31"
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/workflows/0/validTo",
+        "code": "INVALID_RANGE"
+      }
+    ]
+  },
+  {
+    "id": "dt_priority",
+    "kind": "document-type",
+    "note": "two bindings at one priority, and a third at another",
+    "definition": {
+      "typeCode": "PARITY_PRIORITY",
+      "name": "Parity",
+      "workflows": [
+        {
+          "workflowKey": "parity_bound",
+          "priority": 3
+        },
+        {
+          "workflowKey": "parity_bound",
+          "priority": 3
+        },
+        {
+          "workflowKey": "parity_bound",
+          "priority": 1
+        }
+      ]
+    },
+    "refused": [
+      {
+        "pointer": "/workflows/1/priority",
+        "code": "DUPLICATE"
+      }
+    ]
+  },
+  {
+    "id": "dt_no_sequence",
+    "kind": "document-type",
+    "note": "a template without {sequence}",
+    "definition": {
+      "typeCode": "PARITY_NO_SEQUENCE",
+      "name": "Parity",
+      "workflows": [],
+      "numberingRule": {
+        "ruleTemplate": "P-{year}",
+        "sequenceScope": "YEAR",
+        "sequencePadding": 4,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/numberingRule/ruleTemplate",
+        "code": "MISSING_SEQUENCE"
+      }
+    ]
+  },
+  {
+    "id": "dt_placeholder",
+    "kind": "document-type",
+    "note": "a template with placeholders Kelir does not know",
+    "definition": {
+      "typeCode": "PARITY_PLACEHOLDER",
+      "name": "Parity",
+      "workflows": [],
+      "numberingRule": {
+        "ruleTemplate": "P-{quarter}-{sequence}-{week}",
+        "sequenceScope": "YEAR",
+        "sequencePadding": 4,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/numberingRule/ruleTemplate",
+        "code": "UNKNOWN_PLACEHOLDER"
+      }
+    ]
+  },
+  {
+    "id": "dt_department",
+    "kind": "document-type",
+    "note": "a rule by department whose template names none",
+    "definition": {
+      "typeCode": "PARITY_DEPARTMENT",
+      "name": "Parity",
+      "workflows": [],
+      "numberingRule": {
+        "ruleTemplate": "P-{year}-{sequence}",
+        "sequenceScope": "DEPARTMENT_YEAR",
+        "sequencePadding": 4,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/numberingRule/ruleTemplate",
+        "code": "SCOPE_NOT_IN_TEMPLATE"
+      }
+    ]
+  },
+  {
+    "id": "dt_template_blank",
+    "kind": "document-type",
+    "note": "a template of spaces",
+    "definition": {
+      "typeCode": "PARITY_TEMPLATE_BLANK",
+      "name": "Parity",
+      "workflows": [],
+      "numberingRule": {
+        "ruleTemplate": "  ",
+        "sequenceScope": "YEAR",
+        "sequencePadding": 4,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/numberingRule/ruleTemplate",
+        "code": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "id": "dt_template_long",
+    "kind": "document-type",
+    "note": "a template of 201 characters",
+    "definition": {
+      "typeCode": "PARITY_TEMPLATE_LONG",
+      "name": "Parity",
+      "workflows": [],
+      "numberingRule": {
+        "ruleTemplate": "{sequence}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "sequenceScope": "YEAR",
+        "sequencePadding": 4,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/numberingRule/ruleTemplate",
+        "code": "TOO_LONG"
+      }
+    ]
+  },
+  {
+    "id": "dt_padding_low",
+    "kind": "document-type",
+    "note": "a padding of 0",
+    "definition": {
+      "typeCode": "PARITY_PADDING_LOW",
+      "name": "Parity",
+      "workflows": [],
+      "numberingRule": {
+        "ruleTemplate": "P-{year}-{sequence}",
+        "sequenceScope": "YEAR",
+        "sequencePadding": 0,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/numberingRule/sequencePadding",
+        "code": "OUT_OF_RANGE"
+      }
+    ]
+  },
+  {
+    "id": "dt_padding_high",
+    "kind": "document-type",
+    "note": "a padding of 21, with a template of 200 characters",
+    "definition": {
+      "typeCode": "PARITY_PADDING_HIGH",
+      "name": "Parity",
+      "workflows": [],
+      "numberingRule": {
+        "ruleTemplate": "{sequence}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "sequenceScope": "YEAR",
+        "sequencePadding": 21,
+        "gapPolicy": "GAPLESS"
+      }
+    },
+    "refused": [
+      {
+        "pointer": "/numberingRule/sequencePadding",
+        "code": "OUT_OF_RANGE"
+      }
+    ]
   }
 ]

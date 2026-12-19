@@ -244,6 +244,9 @@ fn zip(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(6))
         .last_modified_time(DateTime::default())
+        // Left unset, this is the system the package was built on, and the
+        // same commit would be other bytes on Windows.
+        .system(zip::System::Unix)
         .unix_permissions(0o644);
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     for (path, bytes) in files {

@@ -57,7 +57,18 @@ if [ "$have" != "$want" ]; then
 fi
 
 case "$kind" in
-  zip) unzip -q "$dir/$archive" -d "$dir" ;;
+  zip)
+    # The bash of a Windows runner has no unzip; Windows has a tar that reads zip.
+    if command -v unzip >/dev/null; then
+      unzip -q "$dir/$archive" -d "$dir"
+    elif [ -x "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" ]; then
+      (cd "$dir" && "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$archive")
+    elif command -v 7z >/dev/null; then
+      (cd "$dir" && 7z x -bso0 -bsp0 "$archive")
+    else
+      fail "nothing here can unpack $archive"
+    fi
+    ;;
   *) tar -xzf "$dir/$archive" -C "$dir" ;;
 esac
 kelir="$dir/$folder/$exe"

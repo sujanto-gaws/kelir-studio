@@ -26,13 +26,22 @@ use crate::{
 pub struct Args<'a> {
     pub phase: Phase,
     pub plan: Option<&'a Path>,
+    /// A package to take the app from, and not the working copy.
+    pub package: Option<&'a Path>,
     pub flags: &'a PlanFlags,
     pub auto_approve: bool,
     pub max_plan_age: Duration,
 }
 
 pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
-    let app = require_app(cli)?;
+    // Held to the end: the folder a package was unpacked into goes with it.
+    let (app, _unpacked) = match args.package {
+        Some(path) => {
+            let (app, folder) = crate::package::unpack(cli, path)?;
+            (app, Some(folder))
+        }
+        None => (require_app(cli)?, None),
+    };
     let report = validation::validate(&app.root);
     if !report.ok(false) {
         print_violations(cli, &report, false);

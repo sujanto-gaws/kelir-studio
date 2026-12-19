@@ -221,6 +221,10 @@ enum Command {
               conflicts_with_all = ["only", "adopt", "replace_drifted", "replace_drafts", "verify",
                                     "deprecate_removed", "deprecate_superseded"])]
         plan: Option<PathBuf>,
+        /// Apply what this package holds, once its checksum and, where the
+        /// environment asks, its signature hold; the working copy is not read
+        #[arg(long, value_name = "PACKAGE", conflicts_with = "plan")]
+        package: Option<PathBuf>,
         #[command(flatten)]
         flags: PlanFlags,
         /// Write without asking
@@ -253,12 +257,19 @@ enum Command {
         /// Package the files as they are, committed or not
         #[arg(long)]
         allow_dirty: bool,
+        /// Sign the package with this minisign secret key file; its password
+        /// comes from KELIR_SIGNING_PASSWORD, or is asked for
+        #[arg(long, value_name = "SECRET_KEY_FILE")]
+        sign: Option<PathBuf>,
     },
     /// Check that a package's content is what its checksum says
     Verify {
         /// A file `kelir package` wrote
         #[arg(value_name = "PACKAGE")]
         package: PathBuf,
+        /// A minisign public key, or a `.pub` file, the package must be signed by (repeatable)
+        #[arg(long, value_name = "PUBLIC_KEY")]
+        key: Vec<String>,
     },
     /// Serve this app's files to the studio in a browser, on this machine only
     ///
@@ -277,6 +288,10 @@ enum Command {
         #[arg(value_name = "PLAN.JSON",
               conflicts_with_all = ["only", "adopt", "replace_drifted", "deprecate_removed", "deprecate_superseded"])]
         plan: Option<PathBuf>,
+        /// Publish what this package holds, once its checksum and, where the
+        /// environment asks, its signature hold; the working copy is not read
+        #[arg(long, value_name = "PACKAGE", conflicts_with = "plan")]
+        package: Option<PathBuf>,
         #[command(flatten)]
         scope: plan::Scope,
         /// Write without asking
@@ -453,6 +468,7 @@ async fn run(cli: Cli) -> Result<u8> {
         } => plan::command(&cli, flags, *detailed_exitcode, out.as_deref()).await,
         Command::Apply {
             plan,
+            package,
             flags,
             auto_approve,
             max_plan_age,
@@ -460,6 +476,7 @@ async fn run(cli: Cli) -> Result<u8> {
             let args = apply::Args {
                 phase: Phase::Apply,
                 plan: plan.as_deref(),
+                package: package.as_deref(),
                 flags,
                 auto_approve: *auto_approve,
                 max_plan_age: *max_plan_age,
@@ -477,6 +494,7 @@ async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Publish {
             plan,
+            package,
             scope,
             auto_approve,
             max_plan_age,
@@ -484,6 +502,7 @@ async fn run(cli: Cli) -> Result<u8> {
             let args = apply::Args {
                 phase: Phase::Publish,
                 plan: plan.as_deref(),
+                package: package.as_deref(),
                 flags: &PlanFlags {
                     scope: scope.clone(),
                     replace_drafts: false,
@@ -503,8 +522,12 @@ async fn run(cli: Cli) -> Result<u8> {
             new,
             dry_run,
         } => rename(&cli, &DefRef::new(*kind, old.clone()), new, *dry_run),
-        Command::Package { out, allow_dirty } => package::build(&cli, out.as_deref(), *allow_dirty),
-        Command::Verify { package } => package::verify(&cli, package),
+        Command::Package {
+            out,
+            allow_dirty,
+            sign,
+        } => package::build(&cli, out.as_deref(), *allow_dirty, sign.as_deref()),
+        Command::Verify { package, key } => package::verify(&cli, package, key),
         Command::Studio { port, no_open } => studio(&cli, *port, *no_open).await,
         Command::Validate { strict, paths } => validate_command(&cli, *strict, paths),
         Command::Fmt { check, paths } => fmt_command(&cli, *check, paths),

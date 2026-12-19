@@ -19,6 +19,10 @@ pub struct Environment {
     pub tenant: Option<String>,
     pub account: Option<String>,
     pub protected: bool,
+    /// `apply --package` takes only a package one of `signing_keys` signed.
+    pub require_signature: bool,
+    /// minisign public keys, each one line of base64.
+    pub signing_keys: Vec<String>,
 }
 
 impl Environment {
@@ -166,13 +170,34 @@ pub fn parse(file: &Value, name: &str) -> Result<Environment> {
     })?;
     let base_url = check_base_url(&base)
         .map_err(|why| bad(&format!("{pointer}/baseUrl"), format!("`{base}` {why}")))?;
-    let protected = match env.get("protected") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
+    let flag = |field: &str| -> Result<bool> {
+        match env.get(field) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(bad(
+                &format!("{pointer}/{field}"),
+                format!("`{field}` must be a boolean"),
+            )),
+        }
+    };
+    let signing_keys = match env.get("signingKeys") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(keys)) => keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                key.as_str().map(str::to_string).ok_or_else(|| {
+                    bad(
+                        &format!("{pointer}/signingKeys/{i}"),
+                        "a signing key must be a string".into(),
+                    )
+                })
+            })
+            .collect::<Result<_>>()?,
         Some(_) => {
             return Err(bad(
-                &format!("{pointer}/protected"),
-                "`protected` must be a boolean".into(),
+                &format!("{pointer}/signingKeys"),
+                "`signingKeys` must be a list of minisign public keys".into(),
             ));
         }
     };
@@ -181,7 +206,9 @@ pub fn parse(file: &Value, name: &str) -> Result<Environment> {
         base_url,
         tenant: string("tenant")?,
         account: string("account")?,
-        protected,
+        protected: flag("protected")?,
+        require_signature: flag("requireSignature")?,
+        signing_keys,
     })
 }
 

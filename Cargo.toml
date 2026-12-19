@@ -16,6 +16,22 @@ publish = false
 kelir-schema = { git = "https://github.com/sujanto-gaws/kelir", rev = "2a191e02b51415e5b18619abac4d6d28d28e5e9f" }
 
 # For the browser: small before fast. `scripts/wasm.sh` uses it.
+# A minisign key's password goes through scrypt, which takes minutes unoptimised.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.minisign]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.wasm]
 inherits = "release"
 opt-level = "s"

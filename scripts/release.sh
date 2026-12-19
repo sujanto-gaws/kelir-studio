@@ -15,7 +15,8 @@ cd "$(dirname "$0")/.."
 fail() { echo "release: $*" >&2; exit 1; }
 
 version() {
-  sed -nE '/^\[workspace\.package\]/,/^\[/{s/^version = "(.*)"$/\1/p}' Cargo.toml
+  # The `;` before `}` is for the sed of macOS.
+  sed -nE '/^\[workspace\.package\]/,/^\[/{s/^version = "(.*)"$/\1/p;}' Cargo.toml
 }
 
 # The Kelirs the round trip runs against: the list in scripts/round-trip.sh.

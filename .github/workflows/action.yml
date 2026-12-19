@@ -1,0 +1,217 @@
+name: Action
+
+# The action in action/: its scripts against the stub Kelir and a stand-in for
+# GitHub's comments, and then the action itself, as a workflow uses it, on each
+# system there is a `kelir` for. The release it installs is made here from this
+# commit, so nothing is downloaded and no secret is used: the stub's token is
+# a constant of the test.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/action.yml
+      - action/**
+      - scripts/release.sh
+      - Cargo.toml
+      - Cargo.lock
+      - crates/kelir-cli/**
+      - crates/kelir-stub/**
+      - crates/studio-core/src/**
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    name: The action's scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Lint
+        run: shellcheck --severity=warning action/*.sh action/test/*.sh scripts/release.sh
+
+      - name: Every mode, and everything it refuses
+        run: action/test/run.sh
+
+  install:
+    # What differs by system is the download: its name, how it is unpacked, and
+    # how the PATH is told.
+    name: Installs and validates (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: A release of this commit, in a folder
+        id: release
+        shell: bash
+        run: |
+          cargo build --locked --package kelir-cli
+          folder="$RUNNER_TEMP/releases"
+          version=$(action/test/release.sh "$folder")
+          # As a URL: on Windows, D:/a/_temp and not D:\a\_temp.
+          if command -v cygpath >/dev/null; then folder=$(cygpath -m "$folder"); fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "url=file:///${folder#/}" >> "$GITHUB_OUTPUT"
+
+      - id: validate
+        uses: ./action
+        with:
+          mode: validate
+          cli-version: ${{ steps.release.outputs.version }}
+          releases-url: ${{ steps.release.outputs.url }}
+          working-directory: testdata/apps/procurement
+
+      - name: It said so, and kelir is on the PATH
+        shell: bash
+        env:
+          SUMMARY: ${{ steps.validate.outputs.summary }}
+          CODE: ${{ steps.validate.outputs.exit-code }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          [ "$SUMMARY" = "the app is valid" ] && [ "$CODE" = 0 ]
+          [ "$(kelir --version | head -n 1 | tr -d '\r')" = "kelir $VERSION" ]
+
+      - id: unknown
+        uses: ./action
+        continue-on-error: true
+        with:
+          mode: deploy
+          cli-version: ${{ steps.release.outputs.version }}
+          releases-url: ${{ steps.release.outputs.url }}
+
+      - id: no-token
+        uses: ./action
+        continue-on-error: true
+        with:
+          mode: apply
+          env: dev
+          cli-version: ${{ steps.release.outputs.version }}
+          releases-url: ${{ steps.release.outputs.url }}
+          working-directory: testdata/apps/procurement
+
+      - name: An unknown mode, and an apply with no token, failed
+        shell: bash
+        env:
+          UNKNOWN: ${{ steps.unknown.outcome }}
+          NO_TOKEN: ${{ steps.no-token.outcome }}
+        run: '[ "$UNKNOWN" = failure ] && [ "$NO_TOKEN" = failure ]'
+
+  pipeline:
+    # Plan in one job and apply in another, as examples/production.yml does:
+    # the plan travels as an artefact of the run.
+    name: Plan, then apply that plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: A release, a Kelir and an app
+        id: world
+        run: |
+          cargo build --locked --package kelir-cli --package kelir-stub
+          version=$(action/test/release.sh "$RUNNER_TEMP/releases")
+          nohup target/debug/kelir-stub > "$RUNNER_TEMP/stub.url" 2> "$RUNNER_TEMP/stub.log" &
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/stub.url" ] && break; sleep 0.2; done
+          action/test/app.sh "$RUNNER_TEMP/app" "$(cat "$RUNNER_TEMP/stub.url")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "url=file://$RUNNER_TEMP/releases" >> "$GITHUB_OUTPUT"
+          echo "app=$RUNNER_TEMP/app" >> "$GITHUB_OUTPUT"
+
+      - id: plan
+        uses: ./action
+        with:
+          mode: plan
+          env: dev
+          plan-artifact: plan-dev
+          # The app is not this pull request's: its plan is not this one's news.
+          comment: false
+          cli-version: ${{ steps.world.outputs.version }}
+          releases-url: ${{ steps.world.outputs.url }}
+          working-directory: ${{ steps.world.outputs.app }}
+        env:
+          KELIR_TOKEN_DEV: stub-test-token
+
+      - name: The plan has changes, and is put aside
+        env:
+          CHANGES: ${{ steps.plan.outputs.has-changes }}
+          PLAN: ${{ steps.plan.outputs.plan-path }}
+        run: |
+          [ "$CHANGES" = true ] && [ -s "$PLAN" ]
+          rm -rf "$RUNNER_TEMP/kelir-plan"
+
+      - id: apply
+        uses: ./action
+        with:
+          mode: apply
+          env: dev
+          plan-artifact: plan-dev
+          publish: true
+          cli-version: ${{ steps.world.outputs.version }}
+          releases-url: ${{ steps.world.outputs.url }}
+          working-directory: ${{ steps.world.outputs.app }}
+        env:
+          KELIR_TOKEN_DEV: stub-test-token
+
+      - id: again
+        uses: ./action
+        with:
+          mode: plan
+          env: dev
+          comment: false
+          cli-version: ${{ steps.world.outputs.version }}
+          releases-url: ${{ steps.world.outputs.url }}
+          working-directory: ${{ steps.world.outputs.app }}
+        env:
+          KELIR_TOKEN_DEV: stub-test-token
+
+      - name: It was applied and published, and nothing is left to change
+        env:
+          APPLIED: ${{ steps.apply.outputs.summary }}
+          CHANGES: ${{ steps.again.outputs.has-changes }}
+        run: '[ "$APPLIED" = "applied and published to dev" ] && [ "$CHANGES" = false ]'

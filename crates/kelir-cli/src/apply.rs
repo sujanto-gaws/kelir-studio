@@ -53,7 +53,7 @@ pub async fn command(cli: &Cli, args: &Args<'_>) -> Result<u8> {
         Some(path) => saved(cli, &app, path, args).await?,
         None => {
             let (target, _) = authenticated(cli, Some(&app)).await?;
-            let (plan, me) = fresh(&app, &target, args.flags, publishing).await?;
+            let (plan, me) = fresh(&app, &target, args.flags, publishing, false).await?;
             (target, plan, me)
         }
     };

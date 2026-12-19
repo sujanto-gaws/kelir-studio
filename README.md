@@ -73,7 +73,7 @@ The tools that make the outputs above:
 
 - **`kelir` CLI:** `login`, `pull`, `validate`, `diff`, `plan`, `apply`, `publish`.
 - **`kelir studio`:** a local web UI built on Kelir's form, workflow and logic builders.
-- **A CI action:** validates on pull requests and applies to staging and prod environments.
+- **A CI action:** validates on pull requests and applies to staging and prod environments. It is in [`action/`](action/README.md), with example workflows.
 - **Shared with Kelir:** the `kelir-schema` crate (validators) and the `@kelir/builders` package (visual builders), so neither is implemented twice.
 
 ## Releases

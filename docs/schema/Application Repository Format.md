@@ -318,12 +318,30 @@ A package is an app at one version, bundled so it can be verified and installed 
 
 - **R-29** File name `<pluginId>-<version>.kelir`. Format: ZIP (deflate), entries in byte order of their path, every entry timestamp `1980-01-01T00:00:00`, no extra fields, Unix permissions `0644`. The same app content always yields the same bytes.
 - **R-30** Contents: `plugin.json` with `checksum` (and optionally `signature`) set, and every definition file listed in `definitions`, at the same relative paths, in canonical form. Nothing else.
-- **R-31** **Checksum.** Build the *listing*: for each file except `plugin.json`, one line `<lowercase hex sha256 of its bytes><two spaces><path>\n`, paths relative to the app root with `/` separators, lines sorted by path in byte order. Then `checksum = "sha256:" + hex(sha256(listing))`. (This is the `sha256sum` format, so the listing can be checked with standard tools.)
+- **R-31** **Checksum**, as [PMS 1.1.0 §2.1](https://github.com/sujanto-gaws/kelir/blob/main/docs/schema/Plugin%20Manifest%20Schema.md) computes it *(changed 2026-12-19, ADR-0010: the manifest is now in it)*. Build the *listing*: for each file of the package, `plugin.json` included, one line `<lowercase hex sha256><two spaces><path>\n`, paths relative to the app root with `/` separators, lines sorted by path in byte order. A definition file's digest is of its bytes. **`plugin.json`'s digest is of the manifest, not of its bytes**: the SHA-256 of what RFC 8785 (JCS) yields for the manifest with its two top-level members `checksum` and `signature` removed, and nothing else removed or added. Then `checksum = "sha256:" + hex(sha256(listing))`. (This is the `sha256sum` format, so standard tools check every line but the manifest's.) ~~For each file except `plugin.json`~~: a package whose name, version or `kelirVersion` was changed after it was built now fails verification.
 - **R-32** **Signature.** A minisign (Ed25519) signature over the UTF-8 bytes of the `checksum` string, stored as the base64 of the minisign signature file, trusted comment `pluginId=<id> version=<v>`.
 - **R-33** Verification recomputes R-31 from the package entries and compares; then, if required or present, verifies R-32 against the environment's `signingKeys`.
 - **R-34** A `version` once packaged is immutable (PMS "Immutable per Version"): a different listing under the same `pluginId@version` is refused by `kelir package` when the git tag `<pluginId>@<version>` already exists.
 
-R-31 and R-32 are proposed into PMS 1.1.0 with K7, because PMS 1.0.0 leaves both the content canonicalisation and the signature scheme undefined.
+R-31 and R-32 were proposed into PMS 1.1.0 with K7. PMS 1.1.0 took R-32 as written, and R-31 with the manifest added.
+
+### 7.1 What PMS 1.1.0 leaves open, and this standard's answers
+
+PMS 1.1.0 §2.1 lists points that neither it nor Kelir's ADR-0055 settles, "for the product owner and the studio", and says no package is signed for real until the checksum and signature ones close. These are KARF's answers for the packages the studio builds *(2026-12-19, ADR-0010)*. **They are proposals to Kelir until Kelir agrees, and a signature is provisional until then.**
+
+| PMS's open point | KARF's answer |
+|---|---|
+| Which files count as in the package | R-30: the manifest and the definition files it lists, and nothing else. `kelir verify` refuses a package that holds any other entry |
+| Whether a path is Unicode-normalised | No normalisation. A path is the kind's folder and a key in ASCII lower case (R-3), so it is ASCII |
+| A path holding a newline or a backslash | Cannot occur: PMS's key grammar allows neither. `verify` refuses an entry whose path is not a listed definition's |
+| A stored manifest with a duplicate key or a byte-order mark | Refused before canonicalising (`KS-PKG-602`) |
+| minisign's legacy or prehashed mode | Prehashed (`ED`, BLAKE2b-512 then Ed25519), which the `minisign` tool makes unless told `-l`. `verify` accepts a legacy (`Ed`) signature too |
+| Which base64 R-32 means | RFC 4648 §4, the standard alphabet with padding, over the whole minisign signature file, its comment lines included |
+| Whether S14 and S15 fold case | They fold case, as S13 does: the studio refuses two keys of a kind that differ only by case (R-4) |
+| Whether S5 and S13 apply to a 1.0 manifest | Not the studio's question: it writes `manifestVersion` 1.1.0 only |
+| A working copy with `signature` and no `checksum` | Cannot occur: both are absent in a working tree (§3.1) |
+| A configuration-only manifest that declares `events` | Cannot occur: `events` is absent or empty in v1 (§3.1) |
+| A key naming a file Windows reserves, or ending in a dot | Refused in a file name: `con`, `prn`, `aux`, `nul`, `com1`–`com9`, `lpt1`–`lpt9`, and a key ending in `.` (R-3, `KS-WSP-004`), from the release that ships `kelir package` |
 
 ## 8. Conformance and Versioning
 

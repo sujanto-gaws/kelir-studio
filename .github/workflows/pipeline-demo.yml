@@ -1,0 +1,55 @@
+name: Pipeline demo
+
+# Phase 4's exit demo (SRS §9.4): the action validates and plans a pull
+# request, applies to staging on a merge and to production on a tag, on two
+# throwaway Kelirs, with tokens of five and seventeen grants. It builds Kelir's
+# release image, so it runs only when something that can change the outcome
+# changes. No secret is used: the Kelirs and their tokens are made by the run.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/pipeline-demo.yml
+      - scripts/pipeline-demo.sh
+      - scripts/lib/**
+      - action/**
+      - testdata/apps/procurement/**
+      - Cargo.toml
+      - Cargo.lock
+      - crates/kelir-cli/Cargo.toml
+      - crates/kelir-cli/src/**
+      - crates/studio-core/src/**
+      - crates/studio-rules/**
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pipeline-demo:
+    name: Pipeline demo (Kelir pinned)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: A pull request, a merge and a tag
+        run: scripts/pipeline-demo.sh

@@ -170,6 +170,17 @@ pub fn is_portable_key(key: &str) -> bool {
     if bytes.is_empty() || bytes.len() > 64 {
         return false;
     }
+    // Windows keeps these names for devices whatever follows the first dot, and
+    // drops a dot that ends a name (KARF §7.1).
+    const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let stem = lower.split('.').next().unwrap_or_default();
+    let device = RESERVED.contains(&stem)
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if device || lower.ends_with('.') {
+        return false;
+    }
     let first_ok = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
     first_ok
         && bytes[1..].iter().all(|b| {
@@ -180,6 +191,28 @@ pub fn is_portable_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_windows_cannot_hold_as_a_file_name_is_not_portable() {
+        for key in [
+            "con", "CON", "nul", "prn", "aux", "com1", "LPT9", "nul.v2", "con.form", "note.",
+        ] {
+            assert!(!is_portable_key(key), "{key}");
+        }
+        for key in [
+            "console",
+            "com",
+            "com0",
+            "com10",
+            "lpt",
+            "nullable",
+            "a.con",
+            "auxiliary",
+            "note.v2",
+        ] {
+            assert!(is_portable_key(key), "{key}");
+        }
+    }
 
     #[test]
     fn a_reference_parses_from_kind_slash_key() {

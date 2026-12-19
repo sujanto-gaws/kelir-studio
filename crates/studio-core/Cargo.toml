@@ -9,6 +9,8 @@ publish.workspace = true
 base64 = "0.23.1"
 chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 dirs = "7.0.0"
+# Deflate in Rust alone, so a package's bytes do not depend on the system's zlib.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures = "0.3.34"
 # As `kelir-schema` builds it: no resolver that reads a file or the network.
 jsonschema = { version = "0.51.0", default-features = false }
@@ -24,6 +26,7 @@ studio-rules = { path = "../studio-rules" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time"] }
 url = "2.5.9"
 zeroize = "1.9.2"
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 kelir-stub = { path = "../kelir-stub" }

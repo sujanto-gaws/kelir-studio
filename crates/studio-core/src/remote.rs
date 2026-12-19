@@ -51,6 +51,9 @@ pub struct Client {
     root: Url,
     env: String,
     bearer: Option<Secret>,
+    /// Where a token that is used as it was given came from. Such a token is
+    /// not renewed, so a 401 says to replace it, not to log in.
+    token_from: Option<String>,
     read_only: bool,
 }
 
@@ -79,6 +82,7 @@ impl Client {
             root: env.base_url.clone(),
             env: env.name.clone(),
             bearer: None,
+            token_from: None,
             read_only: false,
         })
     }
@@ -89,6 +93,13 @@ impl Client {
 
     pub fn set_bearer(&mut self, token: Secret) {
         self.bearer = Some(token);
+        self.token_from = None;
+    }
+
+    /// A token from a variable or standard input, sent as it is.
+    pub fn set_token(&mut self, token: Secret, from: &str) {
+        self.bearer = Some(token);
+        self.token_from = Some(from.to_string());
     }
 
     /// From here on this client sends `GET` and nothing else. For the studio,
@@ -334,6 +345,7 @@ impl Client {
     /// The body of a success as JSON (`None` for 204), or the refusal as an error.
     async fn read(&self, resp: Response) -> Result<Option<Value>> {
         let status = resp.status();
+        let path = resp.url().path().to_string();
         let retry_after = resp
             .headers()
             .get(reqwest::header::RETRY_AFTER)
@@ -353,12 +365,13 @@ impl Client {
             });
         }
         let envelope: Option<Value> = serde_json::from_slice(&bytes).ok();
-        Err(self.refusal(status, envelope, retry_after))
+        Err(self.refusal(status, &path, envelope, retry_after))
     }
 
     fn refusal(
         &self,
         status: StatusCode,
+        path: &str,
         envelope: Option<Value>,
         retry_after: Option<String>,
     ) -> KsError {
@@ -370,18 +383,33 @@ impl Client {
             .map(str::to_string);
         let env = &self.env;
         let e = match status.as_u16() {
-            401 => KsError::new("KS-AUTH-502", format!("{env} refused the credentials"))
-                .with_hint(format!("run `kelir login --env {env}`")),
+            401 => match &self.token_from {
+                // Kelir answers a wrong, expired and revoked token, and one
+                // whose account is disabled, with the same 401.
+                Some(from) => KsError::new(
+                    "KS-AUTH-502",
+                    format!("{env} refused the token from {from}"),
+                )
+                .with_hint(
+                    "it is wrong, expired or revoked, or its account is disabled; \
+                     issue a new one and replace it where it is kept",
+                ),
+                None => KsError::new("KS-AUTH-502", format!("{env} refused the credentials"))
+                    .with_hint(format!("run `kelir login --env {env}`")),
+            },
             403 => KsError::new(
                 "KS-AUTH-504",
                 format!(
-                    "{env} refused: {}",
+                    "{env} refused {path}: {}",
                     kelir_message
                         .clone()
                         .unwrap_or_else(|| "the account lacks a grant".into())
                 ),
             )
-            .with_hint("the account needs the grant for this call (SDD §6)"),
+            .with_hint(format!(
+                "the account needs the grant for this call (SDD §6); \
+                 `kelir whoami --env {env}` shows what it holds"
+            )),
             404 if error.is_none() => {
                 KsError::new("KS-REMOTE-404", format!("{env} has no such route"))
                     .with_hint("is the target Kelir 1.x?")

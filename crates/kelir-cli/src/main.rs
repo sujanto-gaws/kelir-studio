@@ -4,10 +4,10 @@ mod apply;
 mod plan;
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -20,6 +20,7 @@ use studio_core::exec::Phase;
 use studio_core::index::RemoteIndex;
 use studio_core::kelir_rules;
 use studio_core::model::{DefRef, Kind};
+use studio_core::plan::Verb;
 use studio_core::pull::{self, Outcome, PullOptions, Scope};
 use studio_core::read::{self, DiffState};
 use studio_core::remote::{Client, KelirVersion};
@@ -76,6 +77,10 @@ struct Cli {
     /// Skip TLS verification; refused unless the target is localhost
     #[arg(long, global = true)]
     insecure: bool,
+
+    /// Read the token from standard input, before any variable; implies --no-input
+    #[arg(long, global = true)]
+    token_stdin: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -362,6 +367,13 @@ async fn run(cli: Cli) -> Result<u8> {
             );
             Ok(0)
         }
+        Command::Login { .. } | Command::Logout | Command::Studio { .. } if cli.token_stdin => {
+            Err(KsError::new(
+                "KS-USAGE-017",
+                "--token-stdin is for a command that signs in once with a token; \
+                 `login`, `logout` and `studio` use the keychain or a variable",
+            ))
+        }
         Command::Login { username } => login(&cli, username.as_deref()).await,
         Command::Logout => logout(&cli).await,
         Command::Whoami => whoami(&cli).await,
@@ -491,7 +503,40 @@ fn parse_refs(only: &[String]) -> Result<Vec<DefRef>> {
 }
 
 fn no_input(cli: &Cli) -> bool {
-    cli.no_input || std::env::var("CI").is_ok_and(|v| v == "true")
+    // Standard input holds the token, so nothing can be asked on it.
+    cli.no_input || cli.token_stdin || std::env::var("CI").is_ok_and(|v| v == "true")
+}
+
+/// The token `--token-stdin` gives, read once: a command may sign in twice.
+fn stdin_token(cli: &Cli) -> Result<Option<&'static Secret>> {
+    static TOKEN: OnceLock<Secret> = OnceLock::new();
+    if !cli.token_stdin {
+        return Ok(None);
+    }
+    if let Some(token) = TOKEN.get() {
+        return Ok(Some(token));
+    }
+    let refuse = |message: &str| {
+        KsError::new("KS-USAGE-017", message)
+            .with_hint("pipe the token in: `printf %s \"$TOKEN\" | kelir --token-stdin …`")
+    };
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(refuse(
+            "--token-stdin reads the token from a pipe, and standard input is a terminal",
+        ));
+    }
+    let mut text = String::new();
+    // A token is a line; more than this is not one.
+    stdin
+        .lock()
+        .take(4096)
+        .read_to_string(&mut text)
+        .map_err(|e| refuse(&format!("cannot read the token from standard input: {e}")))?;
+    let text = Secret::new(text);
+    let token = studio_core::auth::token(text.expose(), studio_core::auth::TOKEN_STDIN)?
+        .ok_or_else(|| refuse("--token-stdin was given no token"))?;
+    Ok(Some(TOKEN.get_or_init(|| token)))
 }
 
 /// `30m`, `24h` or `7d`.
@@ -574,9 +619,12 @@ async fn authenticated_to(
     let mut target = connect(cli, app, name).await?;
     let sessions = Sessions::system()?;
     let source = sessions
-        .authenticate(&mut target.client, &target.env, &|name: &str| {
-            std::env::var(name).ok()
-        })
+        .authenticate(
+            &mut target.client,
+            &target.env,
+            &|name: &str| std::env::var(name).ok(),
+            stdin_token(cli)?,
+        )
         .await?;
     Ok((target, source))
 }
@@ -721,11 +769,43 @@ async fn whoami(cli: &Cli) -> Result<u8> {
             missing.join(" ")
         ));
     }
+    let lacks = |kinds: &[Kind], verbs: &[studio_core::plan::Verb]| -> Vec<&'static str> {
+        let grants: BTreeSet<&str> = kinds
+            .iter()
+            .flat_map(|k| verbs.iter().map(|v| studio_core::plan::grant(*v, *k)))
+            .collect();
+        grants
+            .into_iter()
+            .filter(|g| !permissions.iter().any(|p| p == g))
+            .collect()
+    };
+    let apply = lacks(&Kind::ALL, &[Verb::Create, Verb::Update]);
+    let publish = lacks(&[Kind::Form, Kind::Workflow], &[Verb::GoLive]);
+    for (what, lacking) in [("apply", &apply), ("publish", &publish)] {
+        if !lacking.is_empty() {
+            text.push_str(&format!("\n{what} lacks  {}", lacking.join(" ")));
+        }
+    }
+    let service = matches!(source, AuthSource::ServiceToken(_));
+    if service {
+        // `/auth/me` names no expiry, and a token may not read its own record.
+        text.push_str(
+            "\ntoken  expires within a year of its issue; Kelir does not tell a token when",
+        );
+    }
+    let credential = match &source {
+        AuthSource::Token(from) => json!({ "kind": "token", "from": from }),
+        AuthSource::ServiceToken(from) => json!({ "kind": "service-token", "from": from }),
+        AuthSource::Password(_) => json!({ "kind": "password", "from": "KELIR_USERNAME" }),
+        AuthSource::Keychain(_) => json!({ "kind": "session", "from": "keychain" }),
+    };
     say(cli, &text, || {
         json!({ "schema": "kelir-studio/whoami@1", "env": target.env.name,
                 "baseUrl": target.env.base_url.as_str(), "tenant": target.env.tenant,
                 "kelirVersion": target.version.version.to_string(), "username": username,
-                "permissions": permissions, "missing": missing })
+                "permissions": permissions, "missing": missing,
+                "credential": credential,
+                "lacks": { "read": missing, "apply": apply, "publish": publish } })
     });
     Ok(0)
 }

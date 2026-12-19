@@ -9,6 +9,7 @@ cargo run --package kelir-cli -- --help
 cargo test --workspace          # unit tests, plus the CLI against an in-process stub Kelir
 scripts/parity.sh               # the same verdicts from the CLI and a real Kelir (needs docker)
 scripts/round-trip.sh           # publish an app to real, empty Kelirs and pull it back (needs docker)
+scripts/least-privilege.sh      # the same with a service token of 17 grants, then with each taken away (needs docker)
 scripts/exit-demo.sh            # author a form and a workflow in a browser, publish them to a real Kelir (needs docker, Node)
 scripts/pms.sh --check          # the manifest schema is the pinned Kelir's (after moving the pin: scripts/pms.sh, scripts/builders.sh)
 

@@ -119,8 +119,10 @@ impl CredentialStore for MemoryStore {
 /// How a command authenticated, for `whoami` and messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthSource {
-    /// A bearer token from this variable (K2), used as is.
+    /// A bearer token from this variable or `--token-stdin`, used as is.
     Token(String),
+    /// The same, and the token is a service account's (K2; Kelir ADR-0054).
+    ServiceToken(String),
     /// `KELIR_USERNAME` and `KELIR_PASSWORD`, logged in once in memory.
     Password(String),
     /// The keychain's refresh token, rotated.
@@ -130,10 +132,46 @@ pub enum AuthSource {
 impl AuthSource {
     pub fn describe(&self) -> String {
         match self {
-            AuthSource::Token(var) => format!("via {var}"),
+            AuthSource::Token(from) => format!("via {from}"),
+            AuthSource::ServiceToken(from) => format!("a service account's token, via {from}"),
             AuthSource::Password(user) => format!("{user} via KELIR_USERNAME"),
             AuthSource::Keychain(user) => format!("{user} via keychain"),
         }
+    }
+}
+
+/// What every service account's token starts with (Kelir ADR-0054).
+pub const SERVICE_TOKEN_PREFIX: &str = "kelir_sat_";
+
+/// The name `--token-stdin` goes by in messages.
+pub const TOKEN_STDIN: &str = "--token-stdin";
+
+/// A token as it was given, without the line break a secret store or `echo`
+/// leaves after it. `None` is no token. One that has a space or a line break
+/// inside is refused here: sent, it would fail as a header no server reads,
+/// and the message for that names the network.
+pub fn token(raw: &str, from: &str) -> Result<Option<Secret>> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.chars().any(|c| !c.is_ascii_graphic()) {
+        return Err(KsError::new(
+            "KS-AUTH-509",
+            format!("the token from {from} has a character no token has, such as a space or a line break"),
+        )
+        .with_hint("give the token alone, as Kelir showed it when it was issued"));
+    }
+    Ok(Some(Secret::new(text)))
+}
+
+fn use_token(client: &mut Client, token: Secret, from: &str) -> AuthSource {
+    let service = token.expose().starts_with(SERVICE_TOKEN_PREFIX);
+    client.set_token(token, from);
+    if service {
+        AuthSource::ServiceToken(from.to_string())
+    } else {
+        AuthSource::Token(from.to_string())
     }
 }
 
@@ -236,12 +274,15 @@ impl Sessions {
         client: &mut Client,
         env: &Environment,
         var: &(dyn Fn(&str) -> Option<String> + Sync),
+        given: Option<&Secret>,
     ) -> Result<AuthSource> {
+        if let Some(token) = given {
+            return Ok(use_token(client, token.clone(), TOKEN_STDIN));
+        }
         let token_var = env.token_variable();
         for name in [token_var.as_str(), "KELIR_TOKEN"] {
-            if let Some(token) = var(name).filter(|t| !t.is_empty()) {
-                client.set_bearer(Secret::new(token));
-                return Ok(AuthSource::Token(name.to_string()));
+            if let Some(token) = var(name).and_then(|t| token(&t, name).transpose()) {
+                return Ok(use_token(client, token?, name));
             }
         }
         if let (Some(user), Some(password)) = (var("KELIR_USERNAME"), var("KELIR_PASSWORD")) {

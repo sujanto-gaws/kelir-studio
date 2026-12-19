@@ -10,6 +10,7 @@ on:
     paths: &paths
       - .github/workflows/round-trip.yml
       - scripts/round-trip.sh
+      - scripts/least-privilege.sh
       - scripts/lib/**
       - testdata/apps/**
       - Cargo.toml
@@ -57,3 +58,28 @@ jobs:
 
       - name: Apply, publish, pull, compare, and again
         run: scripts/round-trip.sh ${{ matrix.kelir }}
+
+  least-privilege:
+    # Plan §6 criterion 6: a service account's token with seventeen grants does
+    # the whole cycle, and with any one taken away it does not. Only the pinned
+    # Kelir has service accounts (ADR-0010).
+    name: Least privilege (Kelir pinned)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: A service token with the least grants, and with one fewer
+        run: scripts/least-privilege.sh

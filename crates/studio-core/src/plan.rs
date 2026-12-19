@@ -7,7 +7,7 @@ mod checks;
 pub mod file;
 pub mod retire;
 
-pub use checks::{missing_to_apply, missing_to_publish, require_dry_run};
+pub use checks::{grant, missing_to_apply, missing_to_publish, require_dry_run};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

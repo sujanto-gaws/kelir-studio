@@ -7,6 +7,7 @@ use std::path::Path;
 use studio_core::index::RemoteIndex;
 use studio_core::model::{DefRef, Kind};
 use studio_core::plan::file::{self, Header};
+use studio_core::plan::markdown;
 use studio_core::plan::retire::{Ask, Retire};
 use studio_core::plan::{self, Action, Facts, Live, Me, Owner, Plan, PlanOptions, Request, Verb};
 use studio_core::validate as validation;
@@ -78,6 +79,16 @@ pub async fn command(
     }
     match cli.format {
         Format::Json => print_json(&app, &target, &plan, account)?,
+        Format::Markdown => {
+            let subject = markdown::Subject {
+                plugin_id: app.plugin_id()?,
+                version: app.version().unwrap_or("-"),
+                env: &target.env.name,
+                kelir: &target.version.version.to_string(),
+                tenant: target.env.tenant.as_deref(),
+            };
+            print!("{}", markdown::render(&plan, &subject, markdown::LIMIT));
+        }
         Format::Text => {
             print_text(cli, &app, &target, &plan)?;
             if let Some(out) = out

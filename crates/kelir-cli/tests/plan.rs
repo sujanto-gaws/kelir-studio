@@ -577,3 +577,80 @@ fn the_environments_account_owns_the_app_whoever_plans() {
         "{said}"
     );
 }
+
+#[test]
+fn a_plan_in_markdown_is_one_comment_with_the_same_exit_codes() {
+    let w = World::new(ours());
+    w.adopt();
+    relabel_the_form(&w);
+    let out = w.run(&[
+        "plan",
+        "--env",
+        "dev",
+        "--format",
+        "markdown",
+        "--detailed-exitcode",
+        "--out",
+        "plan.json",
+    ]);
+    assert_eq!(out.status.code(), Some(10), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "<!-- kelir-plan env=dev -->");
+    assert_eq!(
+        lines[1],
+        "### Kelir plan: ` purchase-requisition ` ` 0.1.0 ` → ` dev `"
+    );
+    assert_eq!(
+        lines[3],
+        "**1 to stage, 2 to go live, 0 blocked.** Kelir ` 1.0.2 `, tenant ` ACME `."
+    );
+    assert!(
+        stdout.contains("| 1 | revise | ` form purchase_requisition ` |"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("<details><summary>Changes ("), "{stdout}");
+    // The plan file is the same whatever the format on screen.
+    assert!(schema_errors(&w.json_file("plan.json")).is_empty());
+    assert!(!stdout.contains("Saved to"), "{stdout}");
+
+    // A blocked plan is still a comment, and still exits 4.
+    w.stub
+        .state
+        .lock()
+        .unwrap()
+        .permissions
+        .retain(|p| p != "rad:form:create");
+    let out = w.run(&["plan", "--env", "dev", "--format", "markdown"]);
+    assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("**Blocked: nothing is applied"), "{stdout}");
+    assert!(
+        stdout.contains("| ` KS-PLAN-220 ` | ` form purchase_requisition ` |"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn markdown_is_for_plan_alone() {
+    let w = World::new(ours());
+    w.adopt();
+    for args in [
+        &["validate", "--format", "markdown"][..],
+        &["diff", "--env", "dev", "--format", "markdown"],
+        &[
+            "apply",
+            "--env",
+            "dev",
+            "--auto-approve",
+            "--format",
+            "markdown",
+        ],
+    ] {
+        let before = w.stub.state.lock().unwrap().requests.len();
+        let out = w.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(text(&out.stderr).contains("KS-USAGE-018"), "{args:?}");
+        assert_eq!(w.stub.state.lock().unwrap().requests.len(), before);
+    }
+}

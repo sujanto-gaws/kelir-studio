@@ -5,6 +5,7 @@
 
 mod checks;
 pub mod file;
+pub mod markdown;
 pub mod retire;
 
 pub use checks::{grant, missing_to_apply, missing_to_publish, require_dry_run};

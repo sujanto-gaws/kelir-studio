@@ -109,7 +109,7 @@ fn can_ask(cli: &Cli, phase: Phase, auto_approve: bool) -> Result<()> {
 fn show(cli: &Cli, app: &App, target: &Target, plan: &Plan, me: Me) -> Result<bool> {
     let blocked = !plan.blocked.is_empty();
     match cli.format {
-        Format::Text => print_text(cli, app, target, plan)?,
+        Format::Text | Format::Markdown => print_text(cli, app, target, plan)?,
         Format::Json if blocked => print_json(app, target, plan, me.username)?,
         Format::Json => {}
     }
@@ -217,7 +217,7 @@ async fn run(cli: &Cli, app: &App, target: &Target, plan: &Plan, phase: Phase) -
     let report = report?;
     match cli.format {
         Format::Json => println!("{}", report.to_json(&target.env.name)),
-        Format::Text => print_report(cli, target, &report),
+        Format::Text | Format::Markdown => print_report(cli, target, &report),
     }
     Ok(match &report.failed {
         Some((_, e)) => e.exit_code(),

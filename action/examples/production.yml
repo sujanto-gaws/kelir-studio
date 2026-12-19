@@ -1,0 +1,60 @@
+# Apply to production when a tag `v*` is pushed: plan, wait for a reviewer,
+# then apply the plan that was reviewed and no other.
+#
+# The `production` environment is given required reviewers in the repository's
+# settings. The `apply` job waits for them, with the plan in the first job's
+# summary to read. What it then applies is that plan: the action refuses one
+# of another commit, and `kelir` refuses one the tenant has moved on from.
+name: Kelir production
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kelir-production
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      has-changes: ${{ steps.plan.outputs.has-changes }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: plan
+        uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: plan
+          env: prod
+          plan-artifact: plan-prod
+          cli-version: 0.1.0
+          # This job runs before anybody has reviewed, so its token only reads.
+          # The token that writes is a secret of the `production` environment,
+          # and is checked against the plan when it applies.
+          skip-grant-check: true
+        env:
+          KELIR_TOKEN_PROD: ${{ secrets.KELIR_TOKEN_PROD_READONLY }}
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.has-changes == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: apply
+          env: prod
+          plan-artifact: plan-prod
+          publish: true
+          cli-version: 0.1.0
+        env:
+          KELIR_TOKEN_PROD: ${{ secrets.KELIR_TOKEN_PROD }}

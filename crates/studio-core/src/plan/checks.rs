@@ -137,6 +137,22 @@ fn missing_grants(actions: &[Action], me: &Me) -> Vec<Blocked> {
 /// Going live may be someone else's job, so what `publish` needs and this
 /// account lacks is a warning, except in a plan made to publish.
 fn grants(plan: &Plan, facts: &Facts, opts: &PlanOptions, found: &mut Findings) {
+    if opts.skip_grant_check {
+        let lacks: BTreeSet<String> = missing(&plan.apply, &facts.me)
+            .into_keys()
+            .chain(missing(&plan.publish, &facts.me).into_keys())
+            .map(|(_, grant)| format!("`{grant}`"))
+            .collect();
+        if !lacks.is_empty() {
+            found.warnings.push(format!(
+                "{} planned this and cannot write it: it lacks {}. \
+                 The account that applies is checked when it does",
+                facts.me.username,
+                lacks.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        return;
+    }
     let blocks = if opts.to_publish {
         missing_to_publish(plan, &facts.me)
     } else {

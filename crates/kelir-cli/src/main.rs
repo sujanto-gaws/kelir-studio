@@ -210,6 +210,10 @@ enum Command {
         /// Exit 10 when there is anything to do
         #[arg(long)]
         detailed_exitcode: bool,
+        /// Plan with a token that only reads: what it may not write is a
+        /// warning, and `apply` checks the token that applies
+        #[arg(long)]
+        skip_grant_check: bool,
         /// Save the plan as JSON
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
@@ -464,8 +468,18 @@ async fn run(cli: Cli) -> Result<u8> {
         Command::Plan {
             flags,
             detailed_exitcode,
+            skip_grant_check,
             out,
-        } => plan::command(&cli, flags, *detailed_exitcode, out.as_deref()).await,
+        } => {
+            plan::command(
+                &cli,
+                flags,
+                *detailed_exitcode,
+                *skip_grant_check,
+                out.as_deref(),
+            )
+            .await
+        }
         Command::Apply {
             plan,
             package,

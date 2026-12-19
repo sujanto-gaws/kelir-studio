@@ -1,0 +1,45 @@
+# Validate every pull request; plan the ones from this repository's branches.
+#
+# A pull request from a fork gets no secret from GitHub, and must not: its code
+# is not yours. So a fork is validated, which needs no secret, and is planned
+# only once somebody with write access has pushed it to a branch here.
+name: Kelir pull request
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: validate
+          cli-version: 0.1.0
+
+  plan:
+    needs: validate
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # the plan's comment
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: plan
+          env: staging
+          cli-version: 0.1.0
+          # This job's token only reads (System Design §10.5). What it may not
+          # write is a warning in the plan; the token that applies is checked.
+          skip-grant-check: true
+        env:
+          KELIR_TOKEN_STAGING: ${{ secrets.KELIR_TOKEN_STAGING_READONLY }}

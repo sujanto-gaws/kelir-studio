@@ -1,0 +1,30 @@
+# Apply to staging, and publish there, when a change reaches main.
+name: Kelir staging
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One apply at a time, and none is cut short.
+concurrency:
+  group: kelir-staging
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: apply
+          env: staging
+          publish: true
+          cli-version: 0.1.0
+        env:
+          KELIR_TOKEN_STAGING: ${{ secrets.KELIR_TOKEN_STAGING }}

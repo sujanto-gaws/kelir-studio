@@ -76,6 +76,17 @@ The tools that make the outputs above:
 - **A CI action:** validates on pull requests and applies to staging and prod environments.
 - **Shared with Kelir:** the `kelir-schema` crate (validators) and the `@kelir/builders` package (visual builders), so neither is implemented twice.
 
+## Releases
+
+A release is `kelir` for Linux (x86-64), Windows (x86-64) and macOS (Apple silicon), with the studio's pages built in and a `SHA256SUMS` file. Its notes name the Kelir versions the round trip ran against before it was published.
+
+To make one:
+
+1. Set `version` under `[workspace.package]` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and merge that to `main`.
+2. Push the tag `v<version>` on that commit.
+
+The [release workflow](.github/workflows/release.yml) does the rest. It refuses a tag that is not the version in `Cargo.toml` or is not a commit of `main`, and it does not replace a release that exists. Started by hand, or by a pull request that changes it, it builds and checks everything and publishes nothing.
+
 ## Documents
 
 - [Project Plan](projects/planning/01.%20Project%20Plan.md): scope, architecture, Kelir prerequisites, phases, acceptance criteria, risks and decisions (S-1 to S-5).

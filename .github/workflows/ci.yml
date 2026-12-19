@@ -5,8 +5,8 @@ name: CI
 # repository only on a paid plan.
 #
 # Windows runs beside Linux because the CLI ships per platform (ADR-0002) and
-# the product is developed on Windows. macOS waits for a release job: its
-# runners cost ten times Linux minutes on a private repository.
+# the product is developed on Windows. macOS is built by the release workflow
+# only.
 on:
   push:
     branches: [main]

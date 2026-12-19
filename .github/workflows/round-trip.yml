@@ -22,12 +22,16 @@ on:
   pull_request:
     paths: *paths
   workflow_dispatch:
+  # The release workflow runs it before it publishes (NFR-CMP-001).
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: round-trip-${{ github.ref }}
+  # `github.workflow` is the caller's name when the release workflow calls
+  # this, so its run and a pull request's own do not cancel each other.
+  group: round-trip-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,7 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         # Each Kelir tag the CLI supports, and the commit `kelir-schema` is
-        # pinned to. The same list is in scripts/round-trip.sh.
+        # pinned to. The same list is in scripts/round-trip.sh, and
+        # scripts/release.sh fails if the two differ.
         kelir: [v1.0.0, pinned]
     steps:
       - uses: actions/checkout@v7

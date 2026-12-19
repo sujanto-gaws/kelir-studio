@@ -50,7 +50,7 @@ impl Targets {
         let version = client.gate(range.as_ref()).await?;
         let var = |name: &str| std::env::var(name).ok();
         Sessions::system()?
-            .authenticate(&mut client, &env, &var)
+            .authenticate(&mut client, &env, &var, None)
             .await?;
         let target = Arc::new(Target {
             env,

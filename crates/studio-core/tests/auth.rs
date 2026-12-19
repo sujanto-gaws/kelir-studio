@@ -60,7 +60,10 @@ async fn login_stores_only_the_refresh_token_and_refresh_rotates_it() {
     assert!(first.refresh_token.starts_with("refresh-"));
 
     let mut client = Client::new(&env, false).unwrap();
-    let source = s.authenticate(&mut client, &env, &no_vars).await.unwrap();
+    let source = s
+        .authenticate(&mut client, &env, &no_vars, None)
+        .await
+        .unwrap();
     assert_eq!(source, AuthSource::Keychain("andi".into()));
     let second = store.load(&account).unwrap().unwrap();
     assert_ne!(
@@ -96,7 +99,7 @@ async fn a_refused_refresh_ends_the_session_and_deletes_the_entry() {
         .1 = true;
 
     let e = s
-        .authenticate(&mut client, &env, &no_vars)
+        .authenticate(&mut client, &env, &no_vars, None)
         .await
         .unwrap_err();
     assert_eq!(e.code, "KS-AUTH-503");
@@ -106,7 +109,7 @@ async fn a_refused_refresh_ends_the_session_and_deletes_the_entry() {
         "the dead session is deleted"
     );
     let e = s
-        .authenticate(&mut client, &env, &no_vars)
+        .authenticate(&mut client, &env, &no_vars, None)
         .await
         .unwrap_err();
     assert_eq!(e.code, "KS-AUTH-501", "and is never retried");
@@ -131,7 +134,7 @@ async fn two_processes_refreshing_at_once_never_replay() {
             // Its own Sessions: as another process, it shares only the store and the lock files.
             let s = Sessions::new(Box::new(Shared(store)), lock_dir);
             let mut client = Client::new(&env, false).unwrap();
-            s.authenticate(&mut client, &env, &no_vars).await
+            s.authenticate(&mut client, &env, &no_vars, None).await
         }));
     }
     for t in tasks {
@@ -161,7 +164,9 @@ async fn env_variables_come_before_the_keychain() {
     let mut client = Client::new(&env, false).unwrap();
     let vars = |name: &str| (name == "KELIR_TOKEN_DEV").then(|| kelir_stub::TEST_TOKEN.to_string());
     assert_eq!(
-        s.authenticate(&mut client, &env, &vars).await.unwrap(),
+        s.authenticate(&mut client, &env, &vars, None)
+            .await
+            .unwrap(),
         AuthSource::Token("KELIR_TOKEN_DEV".into())
     );
     client.get("/auth/me").await.unwrap();
@@ -173,7 +178,9 @@ async fn env_variables_come_before_the_keychain() {
         _ => None,
     };
     assert_eq!(
-        s.authenticate(&mut client, &env, &vars).await.unwrap(),
+        s.authenticate(&mut client, &env, &vars, None)
+            .await
+            .unwrap(),
         AuthSource::Password("andi".into())
     );
     assert!(
@@ -183,7 +190,7 @@ async fn env_variables_come_before_the_keychain() {
 
     let mut client = Client::new(&env, false).unwrap();
     let e = s
-        .authenticate(&mut client, &env, &no_vars)
+        .authenticate(&mut client, &env, &no_vars, None)
         .await
         .unwrap_err();
     assert_eq!(e.code, "KS-AUTH-501");

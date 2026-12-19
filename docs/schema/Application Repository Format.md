@@ -42,7 +42,9 @@ A repository MAY hold several apps (FR-WSP-008), each in its own folder with its
 
 ## 3. The Manifest (`plugin.json`)
 
-The manifest is a PMS manifest in the configuration-only shape proposed for PMS 1.1.0 by Kelir prerequisite K7 (ADR-0001). The property names marked † are this standard's **proposal**; K7 fixes the final names, and the studio migrates every app's manifest with `kelir migrate` when it does.
+The manifest is a PMS manifest in the configuration-only shape of [PMS 1.1.0](https://github.com/sujanto-gaws/kelir/blob/main/docs/schema/Plugin%20Manifest%20Schema.md) (ADR-0001), which Kelir published on 2026-12-19 (K7). The property names marked † were this standard's proposal, and PMS took them as proposed. `kelir validate` checks the manifest against PMS's own meta-schema, copied from Kelir's specification at the pinned commit (`KS-VAL-110`), after the narrower rules below.
+
+**What PMS 1.1.0 settled differently from the proposal** *(2026-12-19)*: an external's `kind` is `documentType`, not `document-type` (§3.4); `version` has three numbers and no pre-release part; `category` is one of PMS's fourteen; a property PMS does not name is an error, `$schema` among them; and the checksum covers the manifest (§7, changed with Phase 4).
 
 ### 3.1 Properties
 
@@ -52,7 +54,7 @@ The manifest is a PMS manifest in the configuration-only shape proposed for PMS 
 | `manifestVersion` | string | REQUIRED. `"1.1.0"` |
 | `pluginId` | string | REQUIRED. PMS: `^[a-z][a-z0-9-]*$`, ≤ 60. The app's name |
 | `name` | string | REQUIRED. Human title |
-| `version` | string | REQUIRED. Strict SemVer 2.0.0. Bumped for every release (§7) |
+| `version` | string | REQUIRED. Three numbers, `1.2.0`, with no pre-release or build part (PMS). Bumped for every release (§7) |
 | `publisher` | string | REQUIRED |
 | `description` | string | OPTIONAL |
 | `category` | string | REQUIRED. A PMS category; an app built around a document type uses `DOCUMENT_TYPE`, otherwise `FEATURE` |
@@ -94,6 +96,8 @@ PMS types `kelirVersion` and dependency versions as a "semver range" without a g
   { "kind": "menu", "key": "procurement_root", "pluginId": "procurement-core" }
 ]
 ```
+
+`kind` is one of `form`, `workflow`, `documentType`, `list` and `menu`, as PMS 1.1.0 §3.2 spells them. No two entries name the same kind and key, and none names a definition the app owns (PMS S14).
 
 An external is a definition the app references but must not create, change or deprecate: it already exists in the target (built in the browser, or owned by another app). With `pluginId`, it MUST be owned by a dependency. `plan` checks that every external exists in the target and blocks otherwise.
 
@@ -337,6 +341,8 @@ R-31 and R-32 are proposed into PMS 1.1.0 with K7, because PMS 1.0.0 leaves both
 | `KS-ENV-002` | R-28 | Secret-like property in the environments file |
 | `KS-PULL-004` | R-3 | Remote key cannot be a portable file name |
 | `KS-PULL-009` | R-17, R-21, R-24 | Remote definition sets a reference with no portable key |
+| `KS-VAL-110` | §3.1 | PMS 1.1.0's meta-schema refuses the manifest; `kelirCode` is `S1` |
+| `KS-VAL-111` | §3.1 | The app lists no definition yet, which PMS refuses in a package (warning) |
 | `KS-VAL-100` | §5 | Kelir's own rules refuse the definition; `kelirCode` names the rule |
 | `KS-VAL-101` / `102` | R-16 / R-18 | Body key differs from the definition key |
 | `KS-VAL-120` | R-20 | Tenant-specific user assignment |

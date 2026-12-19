@@ -584,7 +584,8 @@ mod tests {
         // Named as its file is.
         remove(&mut app, &DefRef::new(Kind::Menu, "top")).unwrap();
         assert!(!dir.path().join("menus/top.json").exists());
-        assert!(validate::validate(dir.path()).ok(true));
+        // Without an error; an app with no definition left is warned of.
+        assert!(validate::validate(dir.path()).ok(false));
         assert!(
             App::open(dir.path())
                 .unwrap()

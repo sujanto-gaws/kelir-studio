@@ -1,0 +1,233 @@
+name: Release
+
+# `kelir` for three systems, with checksums, when a `v*` tag is pushed
+# (ADR-0010). A release states the Kelirs it was tested against, and the round
+# trip runs against each before anything is published (NFR-CMP-001).
+#
+# Only a tag publishes. A pull request that changes this file, and a run
+# started by hand, do everything else and leave the files as an artefact of the
+# run: that is how this workflow is tested.
+on:
+  push:
+    # A version, and not a tag such as `v1` that only points at one.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tag, when a tag started this. It reaches a shell only as a variable.
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  check:
+    name: The tag is the version, on main
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: version
+        run: |
+          if [ -n "$TAG" ]; then
+            version=$(scripts/release.sh check "$TAG")
+            # What is released has been through main's review.
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+              || { echo "$TAG is not a commit of main" >&2; exit 1; }
+          else
+            version=$(scripts/release.sh check)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  tested:
+    name: Tested
+    uses: ./.github/workflows/round-trip.yml
+
+  ui:
+    name: The studio's pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: packages/studio-ui/package-lock.json
+
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-ui-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-ui-${{ runner.os }}-
+
+      - name: Kelir's rules for the browser
+        run: scripts/wasm.sh
+
+      - name: Build the pages
+        working-directory: packages/studio-ui
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: studio-ui
+          path: packages/studio-ui/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: kelir (${{ matrix.target }})
+    needs: [check, ui]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Linux runner, so that the binary asks for no newer a
+          # C library than it must.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: studio-ui
+          path: packages/studio-ui/dist
+
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add "$TARGET"
+          cargo build --release --locked --package kelir-cli --features ui --target "$TARGET"
+
+      - name: It runs, and says the version
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          kelir="target/$TARGET/release/kelir"
+          said=$("$kelir" --version)
+          echo "$said"
+          [ "$(head -n 1 <<<"$said" | tr -d '\r')" = "kelir $VERSION" ]
+          "$kelir" --root testdata/apps/procurement validate
+
+      - name: Pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/release.sh archive "$TARGET"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kelir-${{ matrix.target }}
+          path: dist/kelir-*
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    name: Checksums and notes
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kelir-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          scripts/release.sh sums
+          [ "$(wc -l < dist/SHA256SUMS)" -eq 3 ] || { echo "three files are released" >&2; exit 1; }
+
+      - name: A download checks, unpacks and runs
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          work=$(mktemp -d)
+          cp dist/SHA256SUMS "dist/kelir-$VERSION-x86_64-unknown-linux-gnu.tar.gz" "$work/"
+          cd "$work"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf kelir-*.tar.gz
+          "kelir-$VERSION-x86_64-unknown-linux-gnu/kelir" --version
+          cp "kelir-$VERSION-x86_64-unknown-linux-gnu/kelir" "$RUNNER_TEMP/kelir"
+
+      - name: Notes
+        run: |
+          scripts/release.sh notes "$RUNNER_TEMP/kelir" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/notes.md" dist/notes.md
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    # A tag, and nothing else, publishes; and not before the round trip passed.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [check, tested, assemble]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          mv dist/notes.md "$RUNNER_TEMP/notes.md"
+          cd dist
+          sha256sum --check SHA256SUMS
+          pre=()
+          case "$VERSION" in *-*) pre=(--prerelease) ;; esac
+          # It fails if there is a release of this tag already: one is not replaced.
+          gh release create "$TAG" --verify-tag --title "kelir $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${pre[@]}" \
+            kelir-* SHA256SUMS

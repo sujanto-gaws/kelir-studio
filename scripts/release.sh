@@ -4,6 +4,7 @@
 #
 #   scripts/release.sh check [<tag>]     the version in Cargo.toml; with a tag,
 #                                        fails unless the tag is `v<version>`
+#                                        and `kelir-schema` is pinned to a tag
 #   scripts/release.sh archive <target>  packs target/<target>/release/kelir
 #                                        into dist/
 #   scripts/release.sh sums              writes dist/SHA256SUMS
@@ -45,6 +46,10 @@ case "${1:-}" in
     if [ $# -gt 1 ]; then
       [ "$2" = "v$v" ] || fail "the tag is $2, and Cargo.toml says $v: the tag must be v$v"
       [ "$v" != 0.0.0 ] || fail "0.0.0 is not released"
+      # ADR-0004 §5: a release names a Kelir release whose rules it validates
+      # against, so none is cut while `kelir-schema` is pinned to a commit.
+      grep -qE '^kelir-schema = .*tag = "v[0-9]' Cargo.toml \
+        || fail "kelir-schema is not pinned to a Kelir tag, and no release is cut from a commit pin (ADR-0004 §5)"
     fi
     tested >/dev/null
     echo "$v"
@@ -86,8 +91,9 @@ case "${1:-}" in
     v=$(version)
     said=$("$kelir" --version)
     [ "$(head -n 1 <<<"$said")" = "kelir $v" ] || fail "$kelir is not version $v: $said"
-    rev=$(sed -nE 's/^kelir-schema = .*rev = "([0-9a-f]{40})".*/\1/p' Cargo.toml)
-    [ -n "$rev" ] || fail "no kelir-schema rev in Cargo.toml"
+    # A commit in a dry run; a tag in a release, which `check` insists on.
+    pin=$(sed -nE 's/^kelir-schema = .*(rev|tag) = "([0-9A-Za-z.-]+)".*/\2/p' Cargo.toml)
+    [ -n "$pin" ] || fail "no kelir-schema rev or tag in Cargo.toml"
     [ -f dist/SHA256SUMS ] || fail "no dist/SHA256SUMS"
     echo "## Tested against"
     echo
@@ -95,7 +101,7 @@ case "${1:-}" in
     echo
     for k in $(tested); do
       if [ "$k" = pinned ]; then
-        echo "- Kelir at commit \`$rev\`, which \`kelir-schema\` is pinned to"
+        echo "- Kelir at \`$pin\`, which \`kelir-schema\` is pinned to"
       else
         echo "- Kelir \`$k\`"
       fi

@@ -66,7 +66,9 @@ test('an environment that refuses is told, and editing goes on', async ({ page, 
   await app.start(['--env', 'dev'], { KELIR_TOKEN: 'expired' })
   await page.goto(app.url)
   await expect(page.getByText('dev cannot be read.')).toBeVisible()
-  await expect(page.getByText(/kelir login --env dev/)).toBeVisible()
+  // A token is not renewed by logging in: the hint is to replace it.
+  await expect(page.getByText(/expired or revoked.*issue a new one/)).toBeVisible()
+  await expect(page.getByText(/kelir login/)).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Plan', exact: true })).toHaveCount(0)
   await page
     .getByRole('navigation')

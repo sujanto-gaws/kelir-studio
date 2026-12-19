@@ -9,7 +9,8 @@ name: Release
 # run: that is how this workflow is tested.
 on:
   push:
-    tags: ['v*']
+    # A version, and not a tag such as `v1` that only points at one.
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
   pull_request:
     paths:
       - .github/workflows/release.yml

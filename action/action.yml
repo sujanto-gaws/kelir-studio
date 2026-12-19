@@ -1,0 +1,125 @@
+name: Kelir Studio
+description: Validate a Kelir app, plan it against an environment, or apply a plan.
+
+# Every input reaches a script as an environment variable and is never written
+# into a command. The token is read by `kelir` from the environment the
+# workflow gives this step (KELIR_TOKEN_<ENV>, or KELIR_TOKEN).
+inputs:
+  mode:
+    description: validate, plan or apply.
+    required: true
+  env:
+    description: The environment in kelir.envs.json. Needed by plan and apply.
+    default: ''
+  cli-version:
+    description: The released `kelir` to install, such as 0.1.0. There is no "latest".
+    required: true
+  cli-sha256:
+    description: >-
+      The SHA-256 of the archive for this runner's system. When given, the
+      download must have it; otherwise it must have the one in the release's
+      SHA256SUMS.
+    default: ''
+  releases-url:
+    description: Where releases are downloaded from. Each is at <releases-url>/v<version>/.
+    default: https://github.com/sujanto-gaws/kelir-studio/releases/download
+  working-directory:
+    description: The app's folder, where plugin.json is.
+    default: '.'
+  plan-artifact:
+    description: >-
+      plan: the plan is uploaded as an artefact of this name. apply: the plan
+      in that artefact, made by this run from this commit, is applied; without
+      it, apply plans first.
+    default: ''
+  publish:
+    description: apply only. Publish after applying.
+    default: 'false'
+  comment:
+    description: plan only. On a pull request, keep one comment with the plan.
+    default: 'true'
+  github-token:
+    description: What the comment is posted with. It needs pull-requests write.
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: What `kelir` exited with.
+    value: ${{ steps.run.outputs.exit-code }}
+  has-changes:
+    description: plan only. true when the plan would change the environment.
+    value: ${{ steps.run.outputs.has-changes }}
+  plan-path:
+    description: plan only. The saved plan.
+    value: ${{ steps.run.outputs.plan-path }}
+  summary:
+    description: One line saying what happened.
+    value: ${{ steps.run.outputs.summary }}
+
+runs:
+  using: composite
+  steps:
+    # Before anything is downloaded: an unknown mode, or no token, stops here.
+    - name: Check what was asked
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_ENV: ${{ inputs.env }}
+        INPUT_CLI_VERSION: ${{ inputs.cli-version }}
+        INPUT_CLI_SHA256: ${{ inputs.cli-sha256 }}
+        INPUT_RELEASES_URL: ${{ inputs.releases-url }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PLAN_ARTIFACT: ${{ inputs.plan-artifact }}
+        INPUT_PUBLISH: ${{ inputs.publish }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+      run: '"$GITHUB_ACTION_PATH/main.sh" check'
+
+    - name: Install kelir
+      id: install
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_ENV: ${{ inputs.env }}
+        INPUT_CLI_VERSION: ${{ inputs.cli-version }}
+        INPUT_CLI_SHA256: ${{ inputs.cli-sha256 }}
+        INPUT_RELEASES_URL: ${{ inputs.releases-url }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PLAN_ARTIFACT: ${{ inputs.plan-artifact }}
+        INPUT_PUBLISH: ${{ inputs.publish }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+      run: '"$GITHUB_ACTION_PATH/install.sh"'
+
+    - name: Fetch the plan
+      if: inputs.mode == 'apply' && inputs.plan-artifact != ''
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.plan-artifact }}
+        path: ${{ runner.temp }}/kelir-plan
+
+    - name: Run
+      id: run
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_ENV: ${{ inputs.env }}
+        INPUT_CLI_VERSION: ${{ inputs.cli-version }}
+        INPUT_CLI_SHA256: ${{ inputs.cli-sha256 }}
+        INPUT_RELEASES_URL: ${{ inputs.releases-url }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_PLAN_ARTIFACT: ${{ inputs.plan-artifact }}
+        INPUT_PUBLISH: ${{ inputs.publish }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        KELIR: ${{ steps.install.outputs.kelir }}
+        PLAN_DIR: ${{ runner.temp }}/kelir-plan
+        COMMENT_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/main.sh" run'
+
+    # A blocked plan fails the step above, and is not uploaded: there is
+    # nothing in it to apply.
+    - name: Keep the plan
+      if: inputs.mode == 'plan' && inputs.plan-artifact != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.plan-artifact }}
+        path: ${{ runner.temp }}/kelir-plan
+        if-no-files-found: error

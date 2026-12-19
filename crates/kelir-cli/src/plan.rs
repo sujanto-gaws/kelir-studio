@@ -55,6 +55,7 @@ pub async fn command(
     cli: &Cli,
     flags: &PlanFlags,
     detailed_exitcode: bool,
+    skip_grant_check: bool,
     out: Option<&Path>,
 ) -> Result<u8> {
     let app = require_app(cli)?;
@@ -66,7 +67,7 @@ pub async fn command(
     }
     scope(&app, &flags.scope.only)?;
     let (target, _) = authenticated(cli, Some(&app)).await?;
-    let (plan, me) = fresh(&app, &target, flags, false).await?;
+    let (plan, me) = fresh(&app, &target, flags, false, skip_grant_check).await?;
     let account = me.username;
     if let Some(out) = out {
         let json = file::to_bytes(&plan, &header(&app, &target, account.clone())?);
@@ -113,6 +114,7 @@ pub async fn fresh(
     target: &Target,
     flags: &PlanFlags,
     to_publish: bool,
+    skip_grant_check: bool,
 ) -> Result<(Plan, Me)> {
     let refs = scope(app, &flags.scope.only)?;
     if flags.verify {
@@ -129,6 +131,7 @@ pub async fn fresh(
             replace_drifted: flags.scope.replace_drifted,
             replace_drafts: flags.replace_drafts,
             to_publish,
+            skip_grant_check,
         },
         verify: flags.verify,
     };

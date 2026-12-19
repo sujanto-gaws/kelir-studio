@@ -38,6 +38,12 @@ inputs:
   comment:
     description: plan only. On a pull request, keep one comment with the plan.
     default: 'true'
+  skip-grant-check:
+    description: >-
+      plan only. For a token that only reads: what it may not write is a
+      warning in the plan and does not block it. The token that applies is
+      checked when it does.
+    default: 'false'
   github-token:
     description: What the comment is posted with. It needs pull-requests write.
     default: ${{ github.token }}
@@ -72,6 +78,7 @@ runs:
         INPUT_PLAN_ARTIFACT: ${{ inputs.plan-artifact }}
         INPUT_PUBLISH: ${{ inputs.publish }}
         INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_SKIP_GRANT_CHECK: ${{ inputs.skip-grant-check }}
       run: '"$GITHUB_ACTION_PATH/main.sh" check'
 
     - name: Install kelir
@@ -87,6 +94,7 @@ runs:
         INPUT_PLAN_ARTIFACT: ${{ inputs.plan-artifact }}
         INPUT_PUBLISH: ${{ inputs.publish }}
         INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_SKIP_GRANT_CHECK: ${{ inputs.skip-grant-check }}
       run: '"$GITHUB_ACTION_PATH/install.sh"'
 
     - name: Fetch the plan
@@ -109,6 +117,7 @@ runs:
         INPUT_PLAN_ARTIFACT: ${{ inputs.plan-artifact }}
         INPUT_PUBLISH: ${{ inputs.publish }}
         INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_SKIP_GRANT_CHECK: ${{ inputs.skip-grant-check }}
         KELIR: ${{ steps.install.outputs.kelir }}
         PLAN_DIR: ${{ runner.temp }}/kelir-plan
         COMMENT_TOKEN: ${{ inputs.github-token }}

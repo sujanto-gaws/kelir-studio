@@ -107,6 +107,8 @@ step 1 "main.sh check" INPUT_MODE=plan KELIR_TOKEN=x; says "plan needs env"
 step 1 "main.sh check" INPUT_MODE=plan "INPUT_ENV=dev --auto-approve" KELIR_TOKEN=x; says "plan needs env"
 step 1 "main.sh check" INPUT_MODE=apply INPUT_ENV=dev KELIR_TOKEN=x INPUT_PUBLISH=yes; says "publish must be true or false"
 step 1 "main.sh check" INPUT_MODE=plan INPUT_ENV=dev KELIR_TOKEN=x INPUT_PUBLISH=true; says "publish is for mode apply"
+step 1 "main.sh check" INPUT_MODE=apply INPUT_ENV=dev KELIR_TOKEN=x INPUT_SKIP_GRANT_CHECK=true; says "skip-grant-check is for mode plan"
+step 1 "main.sh check" INPUT_MODE=plan INPUT_ENV=dev KELIR_TOKEN=x INPUT_SKIP_GRANT_CHECK=1; says "skip-grant-check must be true or false"
 step 1 "main.sh check" INPUT_MODE=plan INPUT_ENV=dev KELIR_TOKEN=x "INPUT_PLAN_ARTIFACT=a/../b"; says "plan-artifact may hold"
 step 1 "main.sh check" INPUT_MODE=validate INPUT_WORKING_DIRECTORY="$work/none"; says "is not a folder"
 step 0 "main.sh check" INPUT_MODE=validate
@@ -208,11 +210,21 @@ plan_step 4 "$kelir_token" locked; says "the plan for locked is refused (exit 4;
 [ ! -e "$plan_dir" ] || fail "a blocked plan was kept to be applied"
 is "comments, one more for the blocked plan" "$(comments | jq length)" 124
 comments | jq -r '.[123].body' | grep -qF 'KS-PLAN-220' || fail "the blocked plan's comment does not say why"
+# The same account, planning for another that holds the grant to apply.
+plan_step 0 "$kelir_token" locked INPUT_SKIP_GRANT_CHECK=true
+is has-changes "$(output has-changes)" true
+[ -s "$plan_dir/plan.json" ] || fail "the reader's plan was not kept"
+is "what blocks the reader's plan" "$(jq -c .blocked "$plan_dir/plan.json")" "[]"
+comments | jq -r '.[123].body' | grep -q 'cannot write it.*it lacks.*rad.*form.*create' \
+  || fail "the comment does not say what the reader lacks"
+# And it cannot apply that plan itself.
+step 4 "main.sh run" INPUT_MODE=apply INPUT_ENV=locked KELIR_TOKEN="$kelir_token" INPUT_PLAN_ARTIFACT=plan
+says "kelir apply failed on locked (exit 4)"
 echo >> "$app/README.md"; git_app add -A
 plan_step 1; says "the plan is not of a commit"
 [ ! -e "$plan_dir" ] || fail "a plan of uncommitted files was kept"
 git_app reset -q --hard
-ok "a refused token, an unsupported Kelir (exit 7), a blocked plan, uncommitted changes"
+ok "a refused token, an unsupported Kelir (exit 7), a blocked plan, uncommitted changes; a reader plans and cannot apply"
 
 echo "=== apply: the plan that was reviewed, and no other"
 apply_step() { step "$1" "main.sh run" INPUT_MODE=apply INPUT_ENV="${2:-dev}" KELIR_TOKEN="$kelir_token" "${@:3}"; }

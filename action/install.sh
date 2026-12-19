@@ -45,10 +45,11 @@ if [ -z "$want" ]; then
   want=$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$dir/SHA256SUMS")
   [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail "SHA256SUMS of kelir $version has no line for $archive"
 fi
+# From standard input: given a Windows path, sha256sum puts a `\` before the digest.
 if command -v sha256sum >/dev/null; then
-  have=$(sha256sum "$dir/$archive" | cut -d' ' -f1)
+  have=$(sha256sum < "$dir/$archive" | cut -d' ' -f1)
 else
-  have=$(shasum -a 256 "$dir/$archive" | cut -d' ' -f1)
+  have=$(shasum -a 256 < "$dir/$archive" | cut -d' ' -f1)
 fi
 if [ "$have" != "$want" ]; then
   rm -rf "$dir"

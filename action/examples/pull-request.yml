@@ -38,7 +38,8 @@ jobs:
           mode: plan
           env: staging
           cli-version: 0.1.0
+          # This job's token only reads (System Design §10.5). What it may not
+          # write is a warning in the plan; the token that applies is checked.
+          skip-grant-check: true
         env:
-          # A token that can read and cannot write is enough to plan
-          # (System Design §10.5).
           KELIR_TOKEN_STAGING: ${{ secrets.KELIR_TOKEN_STAGING_READONLY }}

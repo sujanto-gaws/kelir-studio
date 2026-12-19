@@ -36,12 +36,14 @@ check() {
   esac
   truth publish "${INPUT_PUBLISH:-false}"
   truth comment "${INPUT_COMMENT:-true}"
+  truth skip-grant-check "${INPUT_SKIP_GRANT_CHECK:-false}"
   [ -d "$dir" ] || fail "working-directory \`$dir\` is not a folder"
   [[ "$artifact" =~ ^[A-Za-z0-9._-]*$ ]] || fail "plan-artifact may hold letters, digits, \`.\`, \`_\` and \`-\`"
   [ "$mode" != validate ] || return 0
 
   [[ "$env_name" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || fail "$mode needs env, an environment of kelir.envs.json; it is \`$env_name\`"
   [ "${INPUT_PUBLISH:-false}" = false ] || [ "$mode" = apply ] || fail "publish is for mode apply"
+  [ "${INPUT_SKIP_GRANT_CHECK:-false}" = false ] || [ "$mode" = plan ] || fail "skip-grant-check is for mode plan"
   local var
   var=$(token_var)
   # Without one `kelir` would look for a login, and a runner has none.
@@ -132,8 +134,10 @@ comment() {
 plan() {
   rm -rf "$PLAN_DIR"
   mkdir -p "$PLAN_DIR"
-  local plan_json="$PLAN_DIR/plan.json" plan_md="$PLAN_DIR/plan.md"
-  kelir plan --env "$env_name" --out "$plan_json" --format markdown --detailed-exitcode > "$plan_md"
+  local plan_json="$PLAN_DIR/plan.json" plan_md="$PLAN_DIR/plan.md" reader=()
+  [ "${INPUT_SKIP_GRANT_CHECK:-false}" = false ] || reader=(--skip-grant-check)
+  kelir plan --env "$env_name" --out "$plan_json" --format markdown --detailed-exitcode \
+    ${reader[@]+"${reader[@]}"} > "$plan_md"
   local planned=$code
   if [ ! -s "$plan_json" ]; then
     # Nothing was planned: `kelir` has said why.

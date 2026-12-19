@@ -257,6 +257,72 @@ fn the_workspace_digest_follows_content_and_not_layout() {
     assert_ne!(digest(), before);
 }
 
+/// A pipeline plans with a token that only reads, and applies with another.
+#[test]
+fn a_reader_plans_for_another_to_apply_and_the_one_who_applies_is_checked() {
+    let mut s = ours();
+    let writes: Vec<String> = s
+        .permissions
+        .iter()
+        .filter(|p| !p.ends_with(":read"))
+        .cloned()
+        .collect();
+    s.permissions.retain(|p| p.ends_with(":read"));
+    let w = World::new(s);
+    w.adopt();
+    relabel_the_form(&w);
+    // As it is: what the reader may not write blocks the plan.
+    assert_eq!(w.run(&["plan", "--env", "dev"]).status.code(), Some(4));
+
+    let out = w.run(&[
+        "plan",
+        "--env",
+        "dev",
+        "--skip-grant-check",
+        "--detailed-exitcode",
+        "--out",
+        "plan.json",
+    ]);
+    assert_eq!(out.status.code(), Some(10), "{}", text(&out.stdout));
+    let plan = w.json_file("plan.json");
+    assert_eq!(plan["blocked"], json!([]));
+    assert_eq!(plan["phases"]["apply"][0]["action"], "revise");
+    let warned = plan["warnings"].to_string();
+    assert!(
+        warned.contains(
+            "andi planned this and cannot write it: it lacks `document-type:update`, \
+             `rad:form:create`, `rad:form:publish`."
+        ) && warned.contains("The account that applies is checked when it does"),
+        "{warned}"
+    );
+
+    // The same reader cannot apply or publish the plan it made.
+    let before = w.stub.state.lock().unwrap().writes;
+    for command in ["apply", "publish"] {
+        let refused = w.run(&[command, "plan.json", "--auto-approve"]);
+        assert_eq!(refused.status.code(), Some(4), "{command}");
+        assert!(
+            text(&refused.stdout).contains("KS-PLAN-220"),
+            "{command}: {}",
+            text(&refused.stdout)
+        );
+    }
+    assert_eq!(w.stub.state.lock().unwrap().writes, before);
+
+    // One who holds the grants can.
+    w.stub.state.lock().unwrap().permissions.extend(writes);
+    let applied = w.run(&["apply", "plan.json", "--auto-approve"]);
+    assert_eq!(applied.status.code(), Some(0), "{}", text(&applied.stderr));
+    // And a plan that has nothing the reader lacks says nothing of it.
+    let s = ours();
+    let w = World::new(s);
+    w.adopt();
+    relabel_the_form(&w);
+    let out = w.run(&["plan", "--env", "dev", "--skip-grant-check"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!text(&out.stdout).contains("cannot write it"));
+}
+
 #[test]
 fn a_blocked_plan_is_still_saved_and_exits_4() {
     let mut s = ours();

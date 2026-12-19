@@ -50,6 +50,9 @@ pub struct PlanOptions {
     pub replace_drafts: bool,
     /// The plan is made to publish, so a missing publish grant blocks it.
     pub to_publish: bool,
+    /// The plan is made by an account that only reads, for another to apply:
+    /// what it may not write is a warning. `apply` checks whoever applies.
+    pub skip_grant_check: bool,
 }
 
 /// Who is signed in, from `GET /auth/me`.

@@ -33,6 +33,10 @@ jobs:
           env: prod
           plan-artifact: plan-prod
           cli-version: 0.1.0
+          # This job runs before anybody has reviewed, so its token only reads.
+          # The token that writes is a secret of the `production` environment,
+          # and is checked against the plan when it applies.
+          skip-grant-check: true
         env:
           KELIR_TOKEN_PROD: ${{ secrets.KELIR_TOKEN_PROD_READONLY }}
 

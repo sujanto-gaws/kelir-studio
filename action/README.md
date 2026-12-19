@@ -21,11 +21,16 @@ The token is `KELIR_TOKEN_<ENV>` (the environment's name in upper case, `-` as `
 | `plan-artifact` | | `plan`: upload the plan under this name. `apply`: apply the plan in that artefact |
 | `publish` | `false` | `apply` only |
 | `comment` | `true` | `plan` only, and only on a pull request |
+| `skip-grant-check` | `false` | `plan` only, for a token that only reads. See below |
 | `github-token` | the job's | What the comment is posted with; it needs `pull-requests: write` |
 | `cli-sha256` | | The SHA-256 the downloaded archive must have |
 | `releases-url` | this repository's releases | For a mirror; it must be `https://` |
 
 Outputs: `exit-code` (of `kelir`, as the CLI Specification §3 lists them), `has-changes` and `plan-path` (plan), and `summary`, one line.
+
+## Two tokens
+
+`kelir plan` blocks a plan its own token could not apply, which is right for a person and wrong for a pipeline that plans with one token and applies with another. Issue two tokens for one service account: one with the five read grants, for the jobs that plan, and one with all seventeen, kept as a secret of a protected GitHub environment, for the job that applies. Give the planning step `skip-grant-check: true`. The plan then says what its token lacks as a warning, and `kelir apply` checks the token that applies against the plan before it writes anything.
 
 ## What it refuses
 

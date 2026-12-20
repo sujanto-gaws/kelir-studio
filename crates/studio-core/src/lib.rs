@@ -14,6 +14,7 @@ pub mod exec;
 pub mod git;
 pub mod index;
 pub mod normalise;
+pub mod numbers;
 pub mod package;
 pub mod plan;
 pub mod pull;

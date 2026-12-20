@@ -4,9 +4,9 @@
 //! plugin and the version, so a signature cannot be moved to another package
 //! that happens to have the same content.
 //!
-//! KARF §7.1's answers to what PMS leaves open are built here and are
-//! provisional until Kelir agrees: the signature is prehashed, a legacy one is
-//! accepted, and the base64 is RFC 4648 §4 with padding.
+//! PMS 1.1.0 §2.1 (R-1, 2026-12-20) rules what KARF §7.1 proposed: the
+//! signature is prehashed and a legacy one is refused, and the base64 is
+//! RFC 4648 §4 with padding, with no white space and no line break.
 
 use std::io::Cursor;
 
@@ -160,6 +160,8 @@ pub fn check(package: &Verified, keys: &[PublicKey]) -> Result<Signed> {
     if stored.len() > MAX_SIGNATURE_CHARS {
         return Err(malformed("it is too long to be one"));
     }
+    // The engine takes the standard alphabet with its padding, and nothing
+    // else: white space and a line break are refused with any other byte.
     let file = STANDARD
         .decode(stored)
         .ok()
@@ -171,6 +173,13 @@ pub fn check(package: &Verified, keys: &[PublicKey]) -> Result<Signed> {
         return Err(malformed(
             "KARF R-32 takes an Ed25519 signature, and this is another kind",
         ));
+    }
+    // PMS §2.1: prehashed (`ED`) only, so that two verifiers cannot disagree.
+    if !signature.is_prehashed() {
+        return Err(malformed(
+            "it is a legacy (`Ed`) signature, and PMS 1.1.0 takes a prehashed (`ED`) one only",
+        )
+        .with_hint("sign with `kelir package --sign`, or with `minisign -S` and no `-l`"));
     }
     let id = key_id(signature.keynum());
     let Some(key) = keys.iter().find(|k| k.keynum() == signature.keynum()) else {
@@ -186,7 +195,7 @@ pub fn check(package: &Verified, keys: &[PublicKey]) -> Result<Signed> {
         Cursor::new(package.checksum.as_bytes()),
         true,
         false,
-        true,
+        false,
     )
     .map_err(|_| {
         refuse(
@@ -305,35 +314,63 @@ mod tests {
 
     /// `testdata/signing/`: what the `minisign` tool itself signed.
     #[test]
-    fn what_the_minisign_tool_signed_is_verified_prehashed_or_legacy() {
+    fn what_the_minisign_tool_signed_prehashed_is_verified_and_legacy_is_refused() {
         let key = public_key(include_str!("../../../testdata/signing/minisign.pub")).unwrap();
         let mut package = package();
         package.checksum = include_str!("../../../testdata/signing/checksum.txt")
             .trim_end()
             .to_string();
-        for (file, tag) in [
-            (
-                include_str!("../../../testdata/signing/prehashed.minisig"),
-                b"ED",
-            ),
-            (
-                include_str!("../../../testdata/signing/legacy.minisig"),
-                b"Ed",
-            ),
-        ] {
-            let raw = STANDARD.decode(file.lines().nth(1).unwrap()).unwrap();
-            assert_eq!(&raw[..2], tag);
-            package.signature = Some(STANDARD.encode(file));
-            assert_eq!(
-                check(&package, std::slice::from_ref(&key)).unwrap(),
-                Signed::By("AB7A8D3FDA675DEA".into()),
-                "the id the tool printed for this key"
-            );
-        }
+        let tag = |file: &str| STANDARD.decode(file.lines().nth(1).unwrap()).unwrap()[..2].to_vec();
+
+        // PMS 1.1.0 §2.1: a legacy signature is refused, though it would hold.
+        let legacy = include_str!("../../../testdata/signing/legacy.minisig");
+        assert_eq!(tag(legacy), b"Ed");
+        package.signature = Some(STANDARD.encode(legacy));
+        let e = check(&package, std::slice::from_ref(&key)).unwrap_err();
+        assert_eq!(e.code, "KS-PKG-611");
+        assert!(e.message.contains("legacy"), "{}", e.message);
+
+        let prehashed = include_str!("../../../testdata/signing/prehashed.minisig");
+        assert_eq!(tag(prehashed), b"ED");
+        package.signature = Some(STANDARD.encode(prehashed));
+        assert_eq!(
+            check(&package, std::slice::from_ref(&key)).unwrap(),
+            Signed::By("AB7A8D3FDA675DEA".into()),
+            "the id the tool printed for this key"
+        );
         // The same signature over any other checksum does not hold.
         package.checksum.pop();
         package.checksum.push('2');
         assert_eq!(code(check(&package, &[key])), "KS-PKG-613");
+    }
+
+    /// PMS 1.1.0 §2.1: `signature` is RFC 4648 §4 base64 with its padding, and
+    /// holds no white space and no line break.
+    #[test]
+    fn a_signature_in_any_other_base64_is_refused() {
+        let (secret, public) = pair();
+        let mut package = signed(&secret);
+        let stored = package.signature.clone().unwrap();
+        assert!(stored.ends_with('='), "this one is padded: {stored}");
+        let half = stored.len() / 2;
+        for other in [
+            format!("{stored}\n"),
+            format!(" {stored}"),
+            format!("{}\n{}", &stored[..half], &stored[half..]),
+            format!("{} {}", &stored[..half], &stored[half..]),
+            format!("{}\r\n{}", &stored[..76], &stored[76..]),
+            stored.trim_end_matches('=').to_string(),
+            stored.replace('+', "-").replace('/', "_") + "-",
+        ] {
+            package.signature = Some(other.clone());
+            assert_eq!(
+                code(check(&package, std::slice::from_ref(&public))),
+                "KS-PKG-611",
+                "{other:?}"
+            );
+        }
+        package.signature = Some(stored);
+        assert!(check(&package, &[public]).is_ok());
     }
 
     #[test]

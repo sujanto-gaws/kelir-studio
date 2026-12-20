@@ -166,11 +166,13 @@ ok "valid, not canonical, not valid; and kelir was given no token"
 
 echo "=== plan: the saved plan, and one comment"
 # Comments that are there already: enough for a second page, one that only
-# quotes the marker, and one that begins with it and cannot be written.
+# quotes the marker, one that begins with it and is somebody else's, which the
+# token could write, and one of ours that cannot be written.
 marker='<!-- kelir-action plan env=dev dir='"${app//[^A-Za-z0-9._\/-]/_}"' -->'
-jq -n --arg marker "$marker" '[range(120) | { id: (. + 1), body: "a remark", edits: 0 }]
-  + [{ id: 121, body: ("I saw `" + $marker + "`"), edits: 0 },
-     { id: 122, body: ($marker + "\nsomebody else wrote this"), edits: 0, locked: true }]' \
+jq -n --arg marker "$marker" '[range(119) | { id: (. + 1), body: "a remark", edits: 0, user: { login: "mallory" } }]
+  + [{ id: 120, body: ($marker + "\nan old one of ours"), edits: 0, locked: true, user: { login: "github-actions[bot]" } },
+     { id: 121, body: ("I saw `" + $marker + "`"), edits: 0, user: { login: "github-actions[bot]" } },
+     { id: 122, body: ($marker + "\nsomebody else wrote this"), edits: 0, user: { login: "mallory" } }]' \
   | curl -fsS -H "Authorization: Bearer $comment_token" --data-binary @- "$api/test/comments" >/dev/null
 plan_step() { step "$1" "main.sh run" INPUT_MODE=plan INPUT_ENV="${3:-dev}" INPUT_PLAN_ARTIFACT=plan KELIR_TOKEN="${2:-$kelir_token}" "${@:4}"; }
 plan_step 0
@@ -189,7 +191,7 @@ plan_step 0; says "the plan's comment is updated"
 plan_step 0
 is "comments after two more plans" "$(comments | jq length)" 123
 is "times ours was written again" "$(comments | jq '.[122].edits')" 2
-is "the other comments" "$(comments | jq -c '[.[120,121] | .edits]')" "[0,0]"
+is "the other comments" "$(comments | jq -c '[.[119,120,121] | .edits]')" "[0,0,0]"
 is "what somebody else wrote" "$(comments | jq -r '.[121].body')" "$marker"$'\n'"somebody else wrote this"
 before=$(wc -l < "$work/api.log")
 plan_step 0 "$kelir_token" dev GITHUB_EVENT_PATH="$work/push.json"; says "not a pull request: no comment"

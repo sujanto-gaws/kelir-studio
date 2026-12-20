@@ -20,7 +20,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 use crate::canonical;
 use crate::error::{KsError, Result};
 use crate::git;
-use crate::model::DefRef;
+use crate::model::{DefRef, is_portable_key};
 use crate::workspace::{App, MANIFEST};
 
 /// What a package's file name ends with.
@@ -303,10 +303,14 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
     }
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut total = 0;
-    for index in 0..archive.len() {
+    for (index, walked) in names.iter().enumerate() {
         let entry = archive
             .by_index(index)
             .map_err(|e| not_a_package(e.to_string()))?;
+        // The library and `entry_names` read one directory.
+        if entry.name_raw() != *walked {
+            return Err(not_a_package("its directory can be read two ways".into()));
+        }
         // The name as its bytes are, with no decoding that could make two names one.
         let name = std::str::from_utf8(entry.name_raw())
             .map_err(|_| not_a_package("an entry's name is not UTF-8".into()))?
@@ -369,7 +373,17 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
         )
         .with_file(MANIFEST)
     })?;
-    let mut listed: Vec<String> = app.definitions()?.iter().map(DefRef::path).collect();
+    let definitions = app.definitions()?;
+    // A path is made of a key, and a package is unpacked by its paths: a key
+    // that is no file name (R-3) could name a file outside the package.
+    if let Some(r) = definitions.iter().find(|r| !is_portable_key(&r.key)) {
+        return Err(not_a_package(format!(
+            "its manifest lists the {} `{}`, which is not a key",
+            r.kind,
+            r.key.escape_debug()
+        )));
+    }
+    let mut listed: Vec<String> = definitions.iter().map(DefRef::path).collect();
     listed.push(MANIFEST.into());
     if let Some(missing) = listed.iter().find(|path| !files.contains_key(*path)) {
         return Err(not_a_package(format!(
@@ -423,15 +437,24 @@ fn entry_names(bytes: &[u8]) -> std::result::Result<Vec<&[u8]>, &'static str> {
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
             .ok_or(cut)
     };
-    // The end record is the last thing in the file, but for a comment.
-    let end = (0..=bytes.len().saturating_sub(22))
-        .rev()
-        .take(usize::from(u16::MAX) + 1)
-        .find(|at| bytes[*at..].starts_with(END))
-        .ok_or("it has no ZIP directory")?;
-    let (count, mut at) = (u16_at(end + 10)?, u32_at(end + 16)?);
-    if count == usize::from(u16::MAX) || at == u32::MAX as usize {
+    // The end record is the last thing in the file, with no comment after
+    // it, on one disk, and the directory ends where it begins. Readers differ
+    // in which end record they take when there is more than one candidate, so
+    // a package leaves them no choice.
+    let end = bytes
+        .len()
+        .checked_sub(22)
+        .filter(|at| bytes[*at..].starts_with(END))
+        .ok_or("it does not end with a ZIP directory's end record")?;
+    let (count, size, mut at) = (u16_at(end + 10)?, u32_at(end + 12)?, u32_at(end + 16)?);
+    if count == usize::from(u16::MAX) || at == u32::MAX as usize || size == u32::MAX as usize {
         return Err("it is a ZIP64 archive, which no package is");
+    }
+    if u16_at(end + 4)? != 0 || u16_at(end + 6)? != 0 || u16_at(end + 8)? != count {
+        return Err("it is one part of an archive in several");
+    }
+    if at.checked_add(size) != Some(end) {
+        return Err("its directory does not end where its end record begins");
     }
     let mut names = Vec::with_capacity(count);
     for _ in 0..count {
@@ -1022,6 +1045,42 @@ mod tests {
         let e = verify(&split).unwrap_err();
         assert_eq!(e.code, "KS-PKG-605");
         assert!(e.message.contains("another at its data"), "{}", e.message);
+
+        // A key that is a path out of the package, with the entry it names.
+        for key in ["../../outside", "a/b", "..", "nul"] {
+            let mut manifest = verified.manifest.clone();
+            manifest["definitions"]["menus"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(key));
+            let mut out = definitions.clone();
+            out.insert(format!("menus/{key}.json"), b"{}".to_vec());
+            let e = verify(&packed(&manifest, &out)).unwrap_err();
+            assert_eq!(e.code, "KS-PKG-605", "{key}");
+            assert!(e.message.contains("is not a key"), "{}", e.message);
+        }
+
+        // Anything after the end record gives a reader a second place to look
+        // for one: a comment, declared or not.
+        let mut trailed = built.bytes.clone();
+        trailed.push(b'x');
+        let e = verify(&trailed).unwrap_err();
+        assert_eq!(e.code, "KS-PKG-605");
+        let mut commented = built.bytes.clone();
+        let end = commented.len() - 22;
+        commented[end + 20] = 1;
+        commented.push(b'x');
+        assert!(
+            ZipArchive::new(Cursor::new(&commented[..])).is_ok(),
+            "a ZIP other readers take"
+        );
+        let e = verify(&commented).unwrap_err();
+        assert_eq!(e.code, "KS-PKG-605");
+        assert!(e.message.contains("end record"), "{}", e.message);
+        // A directory that is not the one the end record closes.
+        let mut moved = built.bytes.clone();
+        moved[end + 12] ^= 1;
+        assert_eq!(code(verify(&moved)), "KS-PKG-605");
     }
 
     fn replace(bytes: &mut [u8], from: &[u8], to: &[u8]) -> Vec<u8> {

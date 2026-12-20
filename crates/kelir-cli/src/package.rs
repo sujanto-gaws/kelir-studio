@@ -194,7 +194,18 @@ pub fn unpack(cli: &Cli, path: &Path) -> Result<(App, tempfile::TempDir)> {
         |e: std::io::Error| KsError::new("KS-USAGE-010", format!("cannot unpack the package: {e}"));
     let folder = tempfile::tempdir().map_err(cannot)?;
     for (file, bytes) in &verified.files {
-        // `verify` took only the manifest and the paths it lists.
+        // `verify` took only the manifest and the paths it lists, each a
+        // kind's folder and a file name. Anything else would leave the folder.
+        let inside = Path::new(file).components().count() <= 2
+            && Path::new(file)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside {
+            return Err(KsError::new(
+                "KS-PKG-605",
+                format!("this is not a package: `{file}` is not a path in one"),
+            ));
+        }
         let target = folder.path().join(file);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(cannot)?;

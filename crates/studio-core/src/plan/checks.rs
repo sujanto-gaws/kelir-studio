@@ -78,10 +78,26 @@ pub async fn run(
     if verify {
         // One at a time, so that a target that stores a dry run after all
         // stores one draft and not eight.
+        let mut unasked = BTreeSet::new();
         for a in &plan.apply {
-            if !found.refused.contains_key(&a.r) {
-                dry_run(client, a, &facts.desired[&a.r], &mut found).await?;
+            if found.refused.contains_key(&a.r) {
+                continue;
             }
+            // A dry run is a write Kelir refuses an account that may not make
+            // it. `--skip-grant-check` let such an action through, so it is
+            // not asked, and the plan says so.
+            if !facts.me.permissions.contains(grant(a.verb, a.r.kind)) {
+                unasked.insert(format!("{} {}", a.r.kind, a.r.key));
+                continue;
+            }
+            dry_run(client, a, &facts.desired[&a.r], &mut found).await?;
+        }
+        if !unasked.is_empty() {
+            found.warnings.push(format!(
+                "--verify did not ask Kelir about {}: {} may not write there",
+                unasked.into_iter().collect::<Vec<_>>().join(", "),
+                facts.me.username
+            ));
         }
     }
     Ok(found)

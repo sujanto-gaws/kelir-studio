@@ -23,6 +23,7 @@ The token is `KELIR_TOKEN_<ENV>` (the environment's name in upper case, `-` as `
 | `comment` | `true` | `plan` only, and only on a pull request |
 | `skip-grant-check` | `false` | `plan` only, for a token that only reads. See below |
 | `github-token` | the job's | What the comment is posted with; it needs `pull-requests: write` |
+| `comment-author` | `github-actions[bot]` | The login `github-token` posts as. Only that author's comment is taken for the plan's; set it with a token of your own |
 | `cli-sha256` | | The SHA-256 the downloaded archive must have |
 | `releases-url` | this repository's releases | For a mirror; it must be `https://` |
 

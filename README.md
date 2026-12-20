@@ -80,9 +80,9 @@ The tools that make the outputs above:
 
 A release is `kelir` for Linux (x86-64), Windows (x86-64) and macOS (Apple silicon), with the studio's pages built in and a `SHA256SUMS` file. Its notes name the Kelir versions the round trip ran against before it was published.
 
-**No release can be made yet.** `kelir-schema` is pinned to a commit of Kelir, because no Kelir tag contains it, and a release must name a Kelir release whose rules it validates against ([ADR-0004](docs/architectures/adr/0004.%20Kelir%20Owns%20the%20kelir-schema%20Crate%20and%20the%20Studio%20Depends%20on%20a%20Tagged%20Release.md) §5). The first Kelir tag that contains that commit replaces the pin, and the workflow refuses a tag until then.
+`kelir-schema` is pinned to a Kelir tag, and the workflow refuses a release from a commit pin, so that each release names a Kelir release whose rules it validates against ([ADR-0004](docs/architectures/adr/0004.%20Kelir%20Owns%20the%20kelir-schema%20Crate%20and%20the%20Studio%20Depends%20on%20a%20Tagged%20Release.md) §5).
 
-To make one, once it can be:
+To make one:
 
 1. Set `version` under `[workspace.package]` in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and merge that to `main`.
 2. Push the tag `v<version>` on that commit.

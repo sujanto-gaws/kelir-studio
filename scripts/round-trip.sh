@@ -11,14 +11,14 @@
 # It needs docker, git, curl, jq and cargo.
 #
 #   scripts/round-trip.sh                  every Kelir the CLI supports
-#   scripts/round-trip.sh <commit or tag>  one; `pinned` is kelir-schema's commit
+#   scripts/round-trip.sh <commit or tag>  one; `pinned` is the one kelir-schema names
 #
 # The Kelirs it starts are throwaways (scripts/lib/kelir.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/lib/kelir.sh
 
-if [ $# -gt 0 ]; then targets=("$@"); else targets=(v1.0.0 pinned); fi
+if [ $# -gt 0 ]; then targets=("$@"); else targets=(v1.0.0 v1.1.0); fi
 
 cargo build -q --locked -p kelir-cli
 kelir="$PWD/target/debug/kelir"

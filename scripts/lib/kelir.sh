@@ -32,12 +32,13 @@ kelir_cleanup() {
 }
 trap kelir_cleanup EXIT
 
-# The commit `kelir-schema` is pinned to.
+# The Kelir tag `kelir-schema` is pinned to, or the commit where it is pinned
+# to one.
 kelir_pinned() {
-  local rev
-  rev=$(sed -nE 's/^kelir-schema = .*rev = "([0-9a-f]{40})".*/\1/p' Cargo.toml)
-  [ -n "$rev" ] || { echo "no kelir-schema rev in Cargo.toml" >&2; return 1; }
-  echo "$rev"
+  local pin
+  pin=$(sed -nE 's/^kelir-schema = .*(rev|tag) = "([0-9A-Za-z.-]+)".*/\2/p' Cargo.toml)
+  [ -n "$pin" ] || { echo "no kelir-schema tag or rev in Cargo.toml" >&2; return 1; }
+  echo "$pin"
 }
 
 # Starts Kelir at $1 with an empty database, in place of any started before.

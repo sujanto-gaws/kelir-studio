@@ -1010,7 +1010,7 @@ fn in_place(
                 let status = text(body, "status").unwrap_or_else(|| "live".into());
                 Some(push(plan, Verb::Update, status, changes, after.clone()))
             } else {
-                let moved = rebinds(facts, &refs, row, seq_of);
+                let moved = rebinds(facts, &refs, (body, row), desired, seq_of);
                 (!moved.is_empty()).then(|| {
                     push(
                         plan,
@@ -1057,24 +1057,58 @@ fn in_place(
 
 /// The references of an unchanged document type whose revision moves: it pins
 /// one that is not the latest live, or will not be after this plan.
+///
+/// Kelir answers bindings by priority and the file has its own order, so the
+/// row's binding for the file's `i`th is found by what the two say, not by `i`.
+/// `body` is `row` as a file would hold it, binding for binding.
 fn rebinds(
     facts: &Facts,
     refs: &[(String, DefRef)],
-    row: &Value,
+    (body, row): (&Value, &Value),
+    desired: &Value,
     seq_of: &BTreeMap<DefRef, usize>,
 ) -> Vec<String> {
-    refs.iter()
+    let bindings = |v: &Value| -> Vec<Value> {
+        v.get("workflows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let theirs = bindings(body);
+    let mut taken = vec![false; theirs.len()];
+    let in_row: Vec<Option<usize>> = bindings(desired)
+        .iter()
+        .map(|b| {
+            let at = (0..theirs.len()).find(|j| !taken[*j] && theirs[*j] == *b)?;
+            taken[at] = true;
+            Some(at)
+        })
+        .collect();
+    let pinned_workflow = |pointer: &str| -> Option<&str> {
+        let i: usize = pointer
+            .strip_prefix("/workflows/")?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()?;
+        let at = (*in_row.get(i)?)?;
+        row.pointer(&format!("/workflows/{at}/workflowDefinitionId"))?
+            .as_str()
+    };
+    let mut moved: Vec<String> = refs
+        .iter()
         .filter(|(_, target)| target.kind.is_versioned())
         .filter(|(pointer, target)| {
             let pinned = match target.kind {
-                Kind::Form => row.get("formId"),
-                _ => row.pointer(&pointer.replace("workflowKey", "workflowDefinitionId")),
+                Kind::Form => row.get("formId").and_then(Value::as_str),
+                _ => pinned_workflow(pointer),
             };
-            seq_of.contains_key(target)
-                || pinned.and_then(Value::as_str) != facts.live.0.get(target).map(String::as_str)
+            seq_of.contains_key(target) || pinned != facts.live.0.get(target).map(String::as_str)
         })
         .map(|(_, target)| format!("{} {} → its latest live revision", target.kind, target.key))
-        .collect()
+        .collect();
+    moved.dedup();
+    moved
 }
 
 #[cfg(test)]

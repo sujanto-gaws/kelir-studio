@@ -78,7 +78,17 @@ pub fn commit(root: &Path) -> Option<(String, bool)> {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
     let head = git(&["rev-parse", "HEAD"])?;
-    let dirty = !git(&["status", "--porcelain", "--", "."])?.is_empty();
+    let dirty = !git(&[
+        "--no-optional-locks",
+        // A repository can name a program to run here.
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain",
+        "--",
+        ".",
+    ])?
+    .is_empty();
     Some((head, dirty))
 }
 
@@ -340,5 +350,47 @@ fn duration(minutes: i64) -> String {
         m if m < 120 => format!("{m} min"),
         m if m < 48 * 60 => format!("{} h", m / 60),
         m => format!("{} days", m / (24 * 60)),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A repository's configuration can name a program for `git status` to
+    /// run, and an app's folder may be anybody's.
+    #[test]
+    fn reading_the_commit_runs_no_program_the_repository_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.json"), "{}").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "one"]);
+        let marker = root.join("ran");
+        let hook = root.join("hook.sh");
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\ntouch '{}'\nprintf '\\0'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&["config", "core.fsmonitor", hook.to_str().unwrap()]);
+
+        let (head, dirty) = commit(root).expect("a repository");
+        assert_eq!(head.len(), 40);
+        assert!(dirty, "hook.sh is not committed");
+        assert!(!marker.exists(), "git ran the repository's program");
     }
 }

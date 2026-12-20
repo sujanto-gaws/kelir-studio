@@ -334,3 +334,48 @@ fn the_token_is_in_no_output_and_no_file() {
     // Neither whole nor by its secret half.
     assert!(!seen.contains(SERVICE) && !seen.contains(&SERVICE[10..]));
 }
+
+/// Kelir #1182: `tokenExpiresAt`, a time for an API token and `null` for a
+/// person. A Kelir without the member leaves the expiry unknown.
+#[test]
+fn whoami_tells_when_the_token_expires_where_kelir_says() {
+    let whoami = |told: Option<Value>| {
+        let mut state = kelir_stub::ours();
+        state.access_tokens.insert(SERVICE.into());
+        state.token_expires_at = told;
+        let w = World::new(state);
+        let run = |format: &str| {
+            let out = kelir(
+                w.app.path(),
+                &["whoami", "--env", "dev", "--format", format],
+                &[("KELIR_TOKEN_DEV", SERVICE)],
+                None,
+            );
+            assert_eq!(out.status.code(), Some(0), "{}", all(&out));
+            text(&out.stdout)
+        };
+        let said: Value = serde_json::from_str(&run("json")).unwrap();
+        (run("text"), said)
+    };
+
+    let (shown, said) = whoami(Some(serde_json::json!("2999-01-01T07:00:00+07:00")));
+    assert!(
+        shown.contains("\ntoken  expires 2999-01-01T00:00:00Z (in "),
+        "{shown}"
+    );
+    assert!(!shown.contains("does not tell"), "{shown}");
+    assert_eq!(said["tokenExpiresAt"], "2999-01-01T00:00:00Z");
+
+    let (shown, said) = whoami(Some(Value::Null));
+    assert!(!shown.contains("\ntoken  "), "{shown}");
+    assert!(said.as_object().unwrap().contains_key("tokenExpiresAt"));
+    assert_eq!(said["tokenExpiresAt"], Value::Null);
+
+    // Kelir 1.1.0 and before: unknown, which is not "never".
+    let (shown, said) = whoami(None);
+    assert!(
+        shown.contains("\ntoken  expires within a year of its issue; this Kelir does not tell"),
+        "{shown}"
+    );
+    assert!(!said.as_object().unwrap().contains_key("tokenExpiresAt"));
+}

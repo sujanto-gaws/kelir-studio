@@ -43,6 +43,9 @@ pub struct State {
     pub requests: Vec<String>,
     /// What `GET /auth/me` grants.
     pub permissions: Vec<String>,
+    /// `/auth/me`'s `tokenExpiresAt`, where this Kelir has the member
+    /// (Kelir #1182): `null` for a person, a time for an API token.
+    pub token_expires_at: Option<Value>,
     pub roles: Vec<String>,
     pub departments: Vec<String>,
     /// User ids the users' routes know, `u-<username>`, besides the caller's.
@@ -556,11 +559,13 @@ async fn me(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
     if !authorised(&s, &headers) {
         return unauthorised();
     }
-    ok(
-        json!({ "id": "u-1", "username": "andi", "displayName": "Andi", "email": "andi@example.com",
+    let mut me = json!({ "id": "u-1", "username": "andi", "displayName": "Andi", "email": "andi@example.com",
                "roles": ["DEVELOPER"],
-               "permissions": s.permissions }),
-    )
+               "permissions": s.permissions });
+    if let Some(at) = &s.token_expires_at {
+        me["tokenExpiresAt"] = at.clone();
+    }
+    ok(me)
 }
 
 #[derive(Clone, Copy)]

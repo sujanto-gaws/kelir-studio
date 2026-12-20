@@ -323,6 +323,37 @@ fn a_reader_plans_for_another_to_apply_and_the_one_who_applies_is_checked() {
     assert!(!text(&out.stdout).contains("cannot write it"));
 }
 
+/// Kelir #1182: `/auth/me` tells an API token when it expires.
+#[test]
+fn a_plan_warns_of_a_token_about_to_expire_and_of_nothing_kelir_did_not_say() {
+    for (told, warned) in [
+        (None, false),
+        (Some(Value::Null), false),
+        (Some(json!("2999-01-01T00:00:00Z")), false),
+        (Some(json!("2000-01-01T00:00:00Z")), true),
+    ] {
+        let mut s = ours();
+        s.token_expires_at = told.clone();
+        let w = World::new(s);
+        w.adopt();
+        relabel_the_form(&w);
+        let out = w.run(&["plan", "--env", "dev", "--out", "plan.json"]);
+        assert_eq!(out.status.code(), Some(0), "{told:?}");
+        let warnings = w.json_file("plan.json")["warnings"].to_string();
+        assert_eq!(
+            warnings.contains("the token of andi expires 2000-01-01T00:00:00Z (already past)"),
+            warned,
+            "{told:?}: {warnings}"
+        );
+        assert_eq!(warnings.contains("expires"), warned, "{told:?}: {warnings}");
+        assert_eq!(
+            text(&out.stdout).contains("the token of andi expires"),
+            warned,
+            "{told:?}"
+        );
+    }
+}
+
 #[test]
 fn a_blocked_plan_is_still_saved_and_exits_4() {
     let mut s = ours();

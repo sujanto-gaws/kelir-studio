@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::canonical;
 use crate::kelir_rules;
 use crate::model::{DefRef, Kind, is_portable_key};
+use crate::numbers;
 use crate::range::Range;
 use crate::workspace::{MANIFEST, is_inside};
 use studio_rules::escape;
@@ -207,6 +208,17 @@ fn read_json(
             return None;
         }
     };
+    // PMS S5 (§2.1, R-2), judged on the file's own text for the number.
+    if rel == MANIFEST
+        && let Some((number, why)) = numbers::first_refused(&bytes)
+    {
+        report.error(
+            "KS-WSP-014",
+            rel,
+            "",
+            format!("the number `{number}` is refused: {why} (PMS 1.1.0 §2.1)"),
+        );
+    }
     if canonical::to_bytes(kind, &value) != bytes {
         report.warn(
             "KS-WSP-006",
@@ -307,6 +319,15 @@ fn check_manifest(
             );
         }
     }
+    // PMS S6 (§2.1, R-2): a package of definitions has no file for an asset.
+    if m.contains_key("assets") {
+        report.error(
+            "KS-WSP-014",
+            f,
+            "/assets",
+            "`assets` must be absent: a configuration-only manifest declares none (PMS S6)".into(),
+        );
+    }
     for name in [
         "permissions",
         "extensionPoints",
@@ -332,6 +353,9 @@ fn check_manifest(
     }
 
     let mut owned = BTreeSet::new();
+    // S13 and S14 compare a key in ASCII lower case (PMS §2.1, R-1).
+    let folded = |r: &DefRef| (r.kind, r.key.to_ascii_lowercase());
+    let mut owned_folded = BTreeSet::new();
     match m.get("definitions") {
         None => report.error(
             "KS-WSP-013",
@@ -378,7 +402,7 @@ fn check_manifest(
                         };
                         report.error("KS-WSP-008", f, &at, format!("`{key}` {why} (KARF R-6)"));
                     }
-                    if !lowered.insert(key.to_lowercase()) && previous != Some(key) {
+                    if !lowered.insert(key.to_ascii_lowercase()) && previous != Some(key) {
                         report.error(
                             "KS-WSP-005",
                             f,
@@ -389,7 +413,9 @@ fn check_manifest(
                         );
                     }
                     previous = Some(key);
-                    owned.insert(DefRef::new(kind, key));
+                    let r = DefRef::new(kind, key);
+                    owned_folded.insert(folded(&r));
+                    owned.insert(r);
                 }
             }
         }
@@ -409,6 +435,7 @@ fn check_manifest(
         .filter_map(|d| d.get("pluginId").and_then(Value::as_str))
         .collect();
     let mut externals = BTreeSet::new();
+    let mut externals_folded = BTreeSet::new();
     match m.get("externals") {
         None => {}
         Some(Value::Array(items)) => {
@@ -422,13 +449,15 @@ fn check_manifest(
                 match (kind, key) {
                     (Some(kind), Some(key)) => {
                         let r = DefRef::new(kind, key);
-                        // PMS S14, both halves.
-                        if owned.contains(&r) {
-                            report.error("KS-WSP-012", f, &at, format!("{r} is both owned and external"));
+                        // PMS S14, both halves, whatever the key's case. The
+                        // key itself is kept as written: S15 compares it exactly.
+                        if owned_folded.contains(&folded(&r)) {
+                            report.error("KS-WSP-012", f, &at, format!("{r} is both owned and external (PMS S14 compares keys without case)"));
                         }
-                        if !externals.insert(r.clone()) {
-                            report.error("KS-WSP-012", f, &at, format!("{r} is listed twice"));
+                        if !externals_folded.insert(folded(&r)) {
+                            report.error("KS-WSP-012", f, &at, format!("{r} is listed twice (PMS S14 compares keys without case)"));
                         }
+                        externals.insert(r);
                     }
                     _ => report.error(
                         "KS-WSP-012",
@@ -1513,7 +1542,6 @@ mod tests {
         // What PMS allows and KARF does not forbid.
         assert_eq!(
             manifest_with(|m| {
-                m["assets"] = json!({ "icon": "icon.svg" });
                 m["dependencies"] = json!([{ "pluginId": "core", "version": ">=1.0.0" }]);
                 m["externals"] = json!([
                     { "kind": "documentType", "key": "INVOICE", "pluginId": "core" },
@@ -1564,6 +1592,31 @@ mod tests {
                 }),
                 e("KS-WSP-012", "/externals/1"),
             ),
+            // S14 folds case: another casing of an external, or of an owned key.
+            (
+                Box::new(|m: &mut Value| {
+                    m["externals"] = json!([
+                        { "kind": "menu", "key": "Home" },
+                        { "kind": "menu", "key": "home" }
+                    ]);
+                }),
+                e("KS-WSP-012", "/externals/1"),
+            ),
+            (
+                Box::new(|m: &mut Value| {
+                    m["externals"] = json!([{ "kind": "form", "key": "PR_FORM" }]);
+                }),
+                e("KS-WSP-012", "/externals/0"),
+            ),
+            // S6: no asset has a file in a package of definitions.
+            (
+                Box::new(|m: &mut Value| m["assets"] = json!({ "icon": "icon.svg" })),
+                e("KS-WSP-014", "/assets"),
+            ),
+            (
+                Box::new(|m: &mut Value| m["assets"] = json!({})),
+                e("KS-WSP-014", "/assets"),
+            ),
             // S15, as far as a working tree answers it.
             (
                 Box::new(|m: &mut Value| {
@@ -1575,6 +1628,37 @@ mod tests {
             let got = manifest_with(change);
             assert!(got.contains(&want), "{want:?} is not in {got:?}");
         }
+    }
+
+    /// PMS S5 (§2.1, R-2): judged on the text, which no parsed value keeps.
+    #[test]
+    fn a_number_no_two_readers_read_alike_is_refused_in_the_manifest_only() {
+        let f = Fixture::new();
+        let path = f.root().join(MANIFEST);
+        let text = fs::read_to_string(&path).unwrap();
+        for number in ["-0", "9007199254740992", "1e-400", "1.00000000000000000001"] {
+            fs::write(
+                &path,
+                text.replacen('{', &format!("{{ \"x\": {number},"), 1),
+            )
+            .unwrap();
+            let told: Vec<String> = validate(f.root())
+                .violations
+                .into_iter()
+                .filter(|v| v.code == "KS-WSP-014" && v.file == MANIFEST && v.pointer.is_empty())
+                .map(|v| v.message)
+                .collect();
+            assert_eq!(told.len(), 1, "{number}: {told:?}");
+            assert!(told[0].contains(&format!("`{number}`")), "{told:?}");
+        }
+        // A definition's numbers are Kelir's to judge, and a string is no number.
+        fs::write(&path, text.replacen('{', "{ \"x\": \"-0\",", 1)).unwrap();
+        assert!(
+            !validate(f.root())
+                .violations
+                .iter()
+                .any(|v| v.message.contains("refused"))
+        );
     }
 
     #[test]

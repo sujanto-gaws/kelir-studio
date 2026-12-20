@@ -3,9 +3,9 @@
 #
 #   1. what `kelir package --sign` signs, `minisign -V` verifies, with a key
 #      that has a password and one that has none;
-#   2. what `minisign -S` signs, prehashed or legacy, `kelir verify --key`
-#      verifies; and a signature of another version or another checksum, it
-#      refuses.
+#   2. what `minisign -S` signs prehashed, `kelir verify --key` verifies; and
+#      a legacy signature (PMS 1.1.0 §2.1), one of another version or one of
+#      another checksum, it refuses.
 #
 # The keys are made here by `minisign -G` and deleted with the work folder.
 # It needs minisign, git, jq, unzip, python3 and cargo.
@@ -92,14 +92,20 @@ PY
 comment="pluginId=procurement version=1.0.0"
 minisign -S -s plain.key -m u/checksum -t "$comment" -x prehashed.minisig >/dev/null
 minisign -S -l -s plain.key -m u/checksum -t "$comment" -x legacy.minisig >/dev/null
-for mode in prehashed legacy; do
-  with_signature unsigned/*.kelir "$mode.minisig" "$mode.kelir"
-  expect 0 "$kelir" verify "$mode.kelir" --key plain.pub
-  echo "$mode: $(head -n 1 <<<"$out")"
-  grep -q 'signed by key ' <<<"$out" || fail "$mode: $out"
-  expect 2 "$kelir" verify "$mode.kelir" --key other.pub
-  grep -q 'KS-PKG-612' <<<"$out" || fail "$mode, another key: $out"
-done
+with_signature unsigned/*.kelir prehashed.minisig prehashed.kelir
+expect 0 "$kelir" verify prehashed.kelir --key plain.pub
+echo "prehashed: $(head -n 1 <<<"$out")"
+grep -q 'signed by key ' <<<"$out" || fail "prehashed: $out"
+expect 2 "$kelir" verify prehashed.kelir --key other.pub
+grep -q 'KS-PKG-612' <<<"$out" || fail "prehashed, another key: $out"
+
+# PMS 1.1.0 §2.1: a legacy signature is refused, though minisign takes it.
+with_signature unsigned/*.kelir legacy.minisig legacy.kelir
+expect 0 minisign -V -p plain.pub -m u/checksum -x legacy.minisig
+expect 2 "$kelir" verify legacy.kelir --key plain.pub
+grep -q 'KS-PKG-611' <<<"$out" || fail "a legacy signature: $out"
+grep -q 'legacy' <<<"$out" || fail "a legacy signature is not told as one: $out"
+echo "legacy: refused, as PMS rules"
 
 minisign -S -s plain.key -m u/checksum -t "pluginId=procurement version=1.0.1" -x version.minisig >/dev/null
 with_signature unsigned/*.kelir version.minisig version.kelir

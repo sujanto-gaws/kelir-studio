@@ -518,3 +518,44 @@ fn lists_precede_the_document_types_that_name_them() {
     assert_eq!(plan.publish[0].r.kind, Kind::List);
     assert_eq!(plan.publish[1].after, vec![1]);
 }
+
+/// Kelir answers bindings by priority, and a file has its own order.
+#[test]
+fn bindings_in_another_order_than_kelirs_are_not_rebound() {
+    let file = |order: [(&str, i64); 2]| {
+        let mut d = dt("PR");
+        d["workflows"] = json!([
+            { "workflowKey": order[0].0, "priority": order[0].1 },
+            { "workflowKey": order[1].0, "priority": order[1].1 }
+        ]);
+        d
+    };
+    let world = |row: Value| {
+        let mut w = World::new(vec![(dt_ref(), file([("flow", 20), ("other", 10)]))])
+            .live(form_ref(), "f-7")
+            .live(DefRef::new(Kind::Workflow, "flow"), "w-1")
+            .live(DefRef::new(Kind::Workflow, "other"), "o-1");
+        // As Kelir answers: `other` first, for its priority.
+        w = w.row(dt_ref(), file([("other", 10), ("flow", 20)]), row);
+        w
+    };
+    let row = |other: &str, flow: &str| {
+        json!({ "formId": "f-7", "workflows": [
+            { "workflowDefinitionId": other, "priority": 10 },
+            { "workflowDefinitionId": flow, "priority": 20 } ] })
+    };
+    let plan = world(row("o-1", "w-1")).plan();
+    assert_eq!(verbs(&plan.publish), vec![]);
+    assert_eq!(plan.no_op, vec![dt_ref()]);
+
+    // And one that does pin an older revision is found where Kelir has it.
+    let plan = world(row("o-1", "w-0")).plan();
+    assert_eq!(
+        verbs(&plan.publish),
+        vec![(1, Verb::Rebind, "document-type/PR".into())]
+    );
+    assert_eq!(
+        plan.publish[0].detail,
+        "workflow flow → its latest live revision"
+    );
+}

@@ -20,7 +20,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 use crate::canonical;
 use crate::error::{KsError, Result};
 use crate::git;
-use crate::model::{DefRef, is_portable_key};
+use crate::model::DefRef;
 use crate::workspace::{App, MANIFEST};
 
 /// What a package's file name ends with.
@@ -373,16 +373,12 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
         )
         .with_file(MANIFEST)
     })?;
-    let definitions = app.definitions()?;
     // A path is made of a key, and a package is unpacked by its paths: a key
     // that is no file name (R-3) could name a file outside the package.
-    if let Some(r) = definitions.iter().find(|r| !is_portable_key(&r.key)) {
-        return Err(not_a_package(format!(
-            "its manifest lists the {} `{}`, which is not a key",
-            r.kind,
-            r.key.escape_debug()
-        )));
-    }
+    // `definitions` refuses one.
+    let definitions = app
+        .definitions()
+        .map_err(|e| not_a_package(e.message.clone()))?;
     let mut listed: Vec<String> = definitions.iter().map(DefRef::path).collect();
     listed.push(MANIFEST.into());
     if let Some(missing) = listed.iter().find(|path| !files.contains_key(*path)) {
@@ -1056,8 +1052,12 @@ mod tests {
             let mut out = definitions.clone();
             out.insert(format!("menus/{key}.json"), b"{}".to_vec());
             let e = verify(&packed(&manifest, &out)).unwrap_err();
-            assert_eq!(e.code, "KS-PKG-605", "{key}");
-            assert!(e.message.contains("is not a key"), "{}", e.message);
+            assert_eq!(e.code, "KS-PKG-602", "{key}");
+            assert!(
+                e.message.contains("cannot be a file's name"),
+                "{}",
+                e.message
+            );
         }
 
         // Anything after the end record gives a reader a second place to look

@@ -113,6 +113,43 @@ fn a_second_pull_with_no_remote_change_writes_nothing() {
     assert_eq!(before, after);
 }
 
+/// KARF §5: a file may hold `$schema`, an editor's hint. It is the file's own.
+#[test]
+fn a_pull_keeps_the_schema_hint_a_file_holds() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let files = ["forms/purchase_requisition.json", "document-types/pr.json"];
+    for file in files {
+        let hinted = w.file(file).replacen(
+            "{\n",
+            "{\n  \"$schema\": \"https://example.invalid/hint.json\",\n",
+            1,
+        );
+        std::fs::write(w.app.path().join(file), hinted).unwrap();
+    }
+    assert!(w.run(&["fmt"]).status.success());
+    let before: Vec<String> = files.iter().map(|p| w.file(p)).collect();
+    assert!(before.iter().all(|f| f.contains("\"$schema\"")));
+
+    let out = w.run(&["pull", "--env", "dev", "--format", "json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for d in report["definitions"].as_array().unwrap() {
+        assert_eq!(d["outcome"], "unchanged", "{d}");
+    }
+    let after: Vec<String> = files.iter().map(|p| w.file(p)).collect();
+    assert_eq!(before, after);
+
+    // And where the tenant did change, the hint stays with what is written.
+    w.stub.state.lock().unwrap().document_types[0]["name"] = json!("Requisition");
+    assert!(w.run(&["pull", "--env", "dev"]).status.success());
+    let pulled = w.file("document-types/pr.json");
+    assert!(
+        pulled.contains("\"Requisition\"") && pulled.contains("\"$schema\""),
+        "{pulled}"
+    );
+}
+
 #[test]
 fn diff_is_clean_after_a_pull_and_names_a_local_change() {
     let w = World::new(State::fixture());
@@ -239,6 +276,47 @@ fn prune_deletes_a_file_whose_definition_is_gone_and_otherwise_keeps_it() {
         w.json_file("plugin.json")["definitions"]["menus"],
         json!(["procurement"])
     );
+}
+
+/// A manifest is read from a repository that may be anybody's, and files are
+/// removed by the keys it lists.
+#[test]
+fn a_key_that_is_a_path_out_of_the_app_is_refused_before_anything_is_removed() {
+    let w = World::new(State::fixture());
+    w.adopt();
+    let outside = w
+        .app
+        .path()
+        .parent()
+        .unwrap()
+        .join("kelir-test-outside.json");
+    std::fs::write(&outside, "{}").unwrap();
+    let mut manifest = w.json_file("plugin.json");
+    manifest["definitions"]["menus"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("../../kelir-test-outside"));
+    std::fs::write(
+        w.app.path().join("plugin.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    for command in [
+        &["pull", "--env", "dev", "--prune"][..],
+        &["diff", "--env", "dev"],
+        &["plan", "--env", "dev"],
+    ] {
+        let out = w.run(command);
+        assert_eq!(out.status.code(), Some(2), "{command:?}");
+        assert!(
+            text(&out.stderr).contains("KS-WSP-004"),
+            "{command:?}: {}",
+            text(&out.stderr)
+        );
+    }
+    let kept = outside.exists();
+    std::fs::remove_file(&outside).ok();
+    assert!(kept, "a file outside the app was removed");
 }
 
 #[test]

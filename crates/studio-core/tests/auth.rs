@@ -115,6 +115,70 @@ async fn a_refused_refresh_ends_the_session_and_deletes_the_entry() {
     assert_eq!(e.code, "KS-AUTH-501", "and is never retried");
 }
 
+/// A store that keeps what it has and takes nothing new.
+struct Full(Arc<MemoryStore>);
+
+impl CredentialStore for Full {
+    fn load(&self, account: &str) -> studio_core::Result<Option<StoredSession>> {
+        self.0.load(account)
+    }
+    fn save(&self, _: &str, _: &StoredSession) -> studio_core::Result<()> {
+        Err(studio_core::KsError::new(
+            "KS-AUTH-506",
+            "the OS keychain refused: locked",
+        ))
+    }
+    fn delete(&self, account: &str) -> studio_core::Result<()> {
+        self.0.delete(account)
+    }
+}
+
+#[tokio::test]
+async fn a_rotated_token_that_cannot_be_stored_leaves_no_spent_one_to_replay() {
+    let stub = Stub::start(State::fixture());
+    let env = env(&stub);
+    let store = Arc::new(MemoryStore::default());
+    let locks = tempfile::tempdir().unwrap();
+    let mut client = Client::new(&env, false).unwrap();
+    sessions(&store, &locks)
+        .login(&mut client, &env, "andi", &Secret::new("secret"))
+        .await
+        .unwrap();
+    let account = Sessions::account(&env);
+    assert!(store.load(&account).unwrap().is_some());
+
+    let full = Sessions::new(Box::new(Full(store.clone())), locks.path().to_path_buf());
+    let mut client = Client::new(&env, false).unwrap();
+    let e = full
+        .authenticate(&mut client, &env, &no_vars, None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "KS-AUTH-506");
+    assert!(
+        e.hint
+            .clone()
+            .unwrap_or_default()
+            .contains("kelir login --env dev")
+    );
+    assert!(
+        store.load(&account).unwrap().is_none(),
+        "the spent token is still stored"
+    );
+    // The next run asks for a login, and replays nothing.
+    let refreshes = stub.state.lock().unwrap().calls("POST /auth/refresh");
+    assert_eq!(refreshes, 1);
+    let mut client = Client::new(&env, false).unwrap();
+    let e = sessions(&store, &locks)
+        .authenticate(&mut client, &env, &no_vars, None)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "KS-AUTH-501", "{}", e.message);
+    assert_eq!(
+        stub.state.lock().unwrap().calls("POST /auth/refresh"),
+        refreshes
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_processes_refreshing_at_once_never_replay() {
     let stub = Stub::start(State::fixture());

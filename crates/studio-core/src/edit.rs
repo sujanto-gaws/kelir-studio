@@ -130,6 +130,10 @@ pub fn rename(app: &mut App, r: &DefRef, new_key: &str, dry_run: bool) -> Result
         definition.insert(field.into(), json!(to.key));
     }
     check_new_key(app, &from, &before, &to, &body)?;
+    // The file moves whole, its editor's hint with it.
+    if let (Some(hint), Some(members)) = (app.schema_hint(&from), body.as_object_mut()) {
+        members.insert("$schema".into(), hint);
+    }
 
     let mut writes = vec![(to.clone(), body)];
     for other in definitions
@@ -468,7 +472,21 @@ mod tests {
         let (dir, mut app) = sample();
         let before = violations(dir.path());
         let form = DefRef::new(Kind::Form, "purchase_requisition");
+        // An editor's hint, in the file that moves and in one that names it.
+        for file in ["forms/purchase_requisition.json", "document-types/pr.json"] {
+            let path = dir.path().join(file);
+            let hinted = std::fs::read_to_string(&path).unwrap().replacen(
+                "{\n",
+                "{\n  \"$schema\": \"https://example.invalid/hint.json\",\n",
+                1,
+            );
+            std::fs::write(path, hinted).unwrap();
+        }
         let done = rename(&mut app, &form, "requisition", false).unwrap();
+        for file in ["forms/requisition.json", "document-types/pr.json"] {
+            let text = std::fs::read_to_string(dir.path().join(file)).unwrap();
+            assert!(text.contains("\"$schema\""), "{file} lost its hint");
+        }
         assert_eq!(
             done.changed,
             [

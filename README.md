@@ -91,6 +91,9 @@ The [release workflow](.github/workflows/release.yml) does the rest. It refuses 
 
 ## Documents
 
+- Guides, of the code as built:
+  - [User Guide](docs/guides/01.%20User%20Guide.md): install, the app folder, environments, authoring, the visual studio, plan, apply and publish, packages, CI, every command, exit codes and troubleshooting.
+  - [Technical Documentation](docs/guides/02.%20Technical%20Documentation.md): the crates, the read and write paths, authentication, packages, the local server and pages, every error code, tests, CI and release, and where the code differs from the design documents.
 - [Project Plan](projects/planning/01.%20Project%20Plan.md): scope, architecture, Kelir prerequisites, phases, acceptance criteria, risks and decisions (S-1 to S-5).
 - [Concept](docs/concepts/01.%20Concept.md): the idea, the people it serves, the core concepts (application, definition, key, target, plan, apply, publish, drift), journeys and principles.
 - [Architecture](docs/architectures/01.%20Kelir%20Studio%20Architecture.md): context, containers, components, run-time views, Kelir interface, security, decisions S-6 to S-12 and Kelir prerequisites K8 to K12.

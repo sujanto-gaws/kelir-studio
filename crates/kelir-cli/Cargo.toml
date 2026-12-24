@@ -17,8 +17,8 @@ ui = ["studio-server/ui"]
 clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7.5.5"
 serde_json = "1.0.157"
-studio-core = { version = "0.0.0", path = "../studio-core" }
-studio-server = { version = "0.0.0", path = "../studio-server" }
+studio-core = { version = "0.1.0", path = "../studio-core" }
+studio-server = { version = "0.1.0", path = "../studio-server" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal"] }
 

@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "kelir-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "jsonschema",
@@ -1583,8 +1583,8 @@ dependencies = [
 
 [[package]]
 name = "kelir-schema"
-version = "1.0.0"
-source = "git+https://github.com/sujanto-gaws/kelir?rev=2a191e02b51415e5b18619abac4d6d28d28e5e9f#2a191e02b51415e5b18619abac4d6d28d28e5e9f"
+version = "1.1.0"
+source = "git+https://github.com/sujanto-gaws/kelir?tag=v1.1.0#4b3bfc225212d3e451dc6c39e5ee822d7fbe27f2"
 dependencies = [
  "bumpalo",
  "chrono",
@@ -1597,7 +1597,7 @@ dependencies = [
 
 [[package]]
 name = "kelir-stub"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "axum",
  "serde_json",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "studio-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "chrono",
@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "studio-rules"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kelir-schema",
  "serde_json",
@@ -2824,7 +2824,7 @@ dependencies = [
 
 [[package]]
 name = "studio-server"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
@@ -2840,7 +2840,7 @@ dependencies = [
 
 [[package]]
 name = "studio-wasm"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "studio-rules",

@@ -42,10 +42,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Each Kelir tag the CLI supports, and the commit `kelir-schema` is
-        # pinned to. The same list is in scripts/round-trip.sh, and
+        # Each Kelir tag the CLI supports; `kelir-schema` is pinned to the
+        # last. The same list is in scripts/round-trip.sh, and
         # scripts/release.sh fails if the two differ.
-        kelir: [v1.0.0, pinned]
+        kelir: [v1.0.0, v1.1.0]
     steps:
       - uses: actions/checkout@v7
         with:

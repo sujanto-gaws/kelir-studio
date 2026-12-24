@@ -3,7 +3,7 @@ members = ["crates/kelir-cli", "crates/kelir-stub", "crates/studio-core", "crate
 resolver = "3"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 # The toolchain Phase 0 was verified on.
 rust-version = "1.92"
@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 # Kelir's own validators (ADR-0004), at a commit that also has K3 and K5. A Kelir
 # tag replaces the `rev`; no studio release is cut from it (plan S-14).
-kelir-schema = { git = "https://github.com/sujanto-gaws/kelir", rev = "2a191e02b51415e5b18619abac4d6d28d28e5e9f" }
+kelir-schema = { git = "https://github.com/sujanto-gaws/kelir", tag = "v1.1.0" }
 
 # For the browser: small before fast. `scripts/wasm.sh` uses it.
 # A minisign key's password goes through scrypt, which takes minutes unoptimised.

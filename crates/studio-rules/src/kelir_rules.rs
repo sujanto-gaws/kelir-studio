@@ -11,14 +11,10 @@ use serde_json::{Map, Value};
 
 use crate::model::Kind;
 
-/// The Kelir commit `kelir-schema` is pinned to in `Cargo.toml`, until a Kelir
-/// tag contains it (ADR-0004 §5). A test holds the two equal.
-pub const SCHEMA_REV: &str = "2a191e02b51415e5b18619abac4d6d28d28e5e9f";
-
-/// `<Kelir version>+<short commit>`. The version alone would name `v1.0.0`,
-/// which does not contain the crate.
+/// The Kelir release `kelir-schema` is pinned to in `Cargo.toml` (ADR-0004).
+/// A test holds it to the tag there.
 pub fn schema_version() -> String {
-    format!("{}+{}", kelir_schema::VERSION, &SCHEMA_REV[..7])
+    kelir_schema::VERSION.to_string()
 }
 
 /// One refusal Kelir would give.
@@ -154,9 +150,9 @@ mod tests {
     }
 
     #[test]
-    fn the_stated_commit_is_the_one_cargo_pins() {
+    fn the_stated_release_is_the_one_cargo_pins() {
         let manifest = include_str!("../../../Cargo.toml");
-        assert!(manifest.contains(&format!("rev = \"{SCHEMA_REV}\"")));
+        assert!(manifest.contains(&format!("tag = \"v{}\"", schema_version())));
     }
 
     #[test]

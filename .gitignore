@@ -24,3 +24,5 @@ playwright-report/
 
 # Built by scripts/wasm.sh
 packages/studio-ui/src/wasm/
+# scripts/released-action.sh
+/demo-app/

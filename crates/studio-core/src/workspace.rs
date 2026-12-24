@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::canonical;
 use crate::error::{KsError, Result};
-use crate::model::{DefRef, Kind};
+use crate::model::{DefRef, Kind, is_portable_key};
 use crate::range::Range;
 
 pub const MANIFEST: &str = "plugin.json";
@@ -156,6 +156,20 @@ impl App {
                         "is not a string",
                     ));
                 };
+                // A key is a file's name here, and files are read, written
+                // and removed by it: one that is no file name (KARF R-3) could
+                // name a file outside the app.
+                if !is_portable_key(key) {
+                    return Err(KsError::new(
+                        "KS-WSP-004",
+                        format!(
+                            "the manifest lists the {kind} `{}`, which cannot be a file's name",
+                            key.escape_debug()
+                        ),
+                    )
+                    .with_file(MANIFEST)
+                    .with_pointer(format!("/definitions/{field}/{i}")));
+                }
                 out.insert(DefRef::new(kind, key));
             }
         }
@@ -266,14 +280,31 @@ impl App {
         Ok(Some(value))
     }
 
-    /// Writes a definition in canonical form, only if its bytes differ (FR-PULL-004).
+    /// The `$schema` a definition file holds, which [`App::read_definition`]
+    /// leaves out: an editor's hint, and the file's own (KARF §5).
+    pub fn schema_hint(&self, r: &DefRef) -> Option<Value> {
+        let text = fs::read_to_string(self.definition_path(r)).ok()?;
+        let file: Value = serde_json::from_str(&text).ok()?;
+        file.get("$schema").cloned()
+    }
+
+    /// Writes a definition in canonical form, only if its bytes differ
+    /// (FR-PULL-004). A `$schema` the file holds stays, unless `body` has one.
     pub fn write_definition(
         &self,
         r: &DefRef,
         body: &Value,
         dry_run: bool,
     ) -> Result<WriteOutcome> {
-        write_definition(&self.root, r, body, dry_run)
+        match (self.schema_hint(r), body.as_object()) {
+            (Some(hint), Some(members)) if !members.contains_key("$schema") => {
+                let mut with = Map::new();
+                with.insert("$schema".into(), hint);
+                with.extend(members.clone());
+                write_definition(&self.root, r, &Value::Object(with), dry_run)
+            }
+            _ => write_definition(&self.root, r, body, dry_run),
+        }
     }
 
     /// Writes local, uncommitted tool data under `.kelir/` (KARF R-5).
@@ -491,6 +522,14 @@ fn skeleton_manifest(opts: &InitOptions) -> Result<Value> {
 /// Creates the KARF skeleton in `dir` (KARF §2), with an empty `definitions`.
 pub fn init(dir: &Path, opts: &InitOptions) -> Result<()> {
     let manifest = skeleton_manifest(opts)?;
+    // `--force` is for a folder that holds something else, such as a new
+    // repository's README. It adds the skeleton and replaces nothing.
+    if dir.join(MANIFEST).symlink_metadata().is_ok() {
+        return Err(KsError::new(
+            "KS-USAGE-003",
+            format!("{} is an app already: it has a {MANIFEST}", dir.display()),
+        ));
+    }
     if dir.exists() {
         let mut entries = fs::read_dir(dir).map_err(|e| io_error(dir, e))?;
         if entries.next().is_some() && !opts.force {
@@ -519,13 +558,28 @@ pub fn init(dir: &Path, opts: &InitOptions) -> Result<()> {
         &canonical::to_bytes(None, &manifest),
         false,
     )?;
-    write_if_changed(&dir.join(".gitattributes"), b"* text=auto eol=lf\n", false)?;
-    write_if_changed(
-        &dir.join(".gitignore"),
-        b"/dist/\n*.kelir\n.kelir/\n",
-        false,
-    )?;
+    add_lines(&dir.join(".gitattributes"), &["* text=auto eol=lf"])?;
+    add_lines(&dir.join(".gitignore"), &["/dist/", "*.kelir", ".kelir/"])?;
     Ok(())
+}
+
+/// Adds to a file of lines those it lacks, and keeps the ones it has.
+fn add_lines(path: &Path, lines: &[&str]) -> Result<()> {
+    let mut text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io_error(path, e)),
+    };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for line in lines {
+        if !text.lines().any(|l| l.trim() == *line) {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    write_if_changed(path, text.as_bytes(), false).map(drop)
 }
 
 #[cfg(test)]
@@ -581,6 +635,37 @@ mod tests {
             init(&dir.path().join("x"), &bad).unwrap_err().code,
             "KS-USAGE-004"
         );
+    }
+
+    #[test]
+    fn a_forced_init_adds_the_skeleton_and_replaces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("README.md"), "mine\n").unwrap();
+        fs::write(dir.path().join(".gitignore"), "node_modules/\n*.kelir").unwrap();
+        fs::write(dir.path().join(".gitattributes"), "*.png binary\n").unwrap();
+        let opts = InitOptions {
+            plugin_id: "demo".into(),
+            name: None,
+            publisher: None,
+            category: "FEATURE".into(),
+            force: true,
+        };
+        init(dir.path(), &opts).unwrap();
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("README.md"), "mine\n");
+        assert_eq!(
+            read(".gitignore"),
+            "node_modules/\n*.kelir\n/dist/\n.kelir/\n"
+        );
+        assert_eq!(read(".gitattributes"), "*.png binary\n* text=auto eol=lf\n");
+
+        // An app is not made again over itself, forced or not.
+        let mut app = App::open(dir.path()).unwrap();
+        app.set_definitions(&BTreeSet::from([DefRef::new(Kind::Menu, "m")]));
+        app.save_manifest(false).unwrap();
+        let before = read(MANIFEST);
+        assert_eq!(init(dir.path(), &opts).unwrap_err().code, "KS-USAGE-003");
+        assert_eq!(read(MANIFEST), before);
     }
 
     #[test]

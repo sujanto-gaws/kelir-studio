@@ -21,7 +21,7 @@ use studio_core::exec::Phase;
 use studio_core::index::RemoteIndex;
 use studio_core::kelir_rules;
 use studio_core::model::{DefRef, Kind};
-use studio_core::plan::Verb;
+use studio_core::plan::{TokenExpiry, Verb};
 use studio_core::pull::{self, Outcome, PullOptions, Scope};
 use studio_core::read::{self, DiffState};
 use studio_core::remote::{Client, KelirVersion};
@@ -852,11 +852,14 @@ async fn whoami(cli: &Cli) -> Result<u8> {
             text.push_str(&format!("\n{what} lacks  {}", lacking.join(" ")));
         }
     }
-    let service = matches!(source, AuthSource::ServiceToken(_));
-    if service {
-        // `/auth/me` names no expiry, and a token may not read its own record.
+    // Kelir after 1.1.0 names the expiry (`tokenExpiresAt`, Kelir #1182).
+    // Before, `/auth/me` names none, and a token may not read its own record.
+    let expiry = TokenExpiry::read(&me);
+    if let Some(told) = expiry.told_now() {
+        text.push_str(&format!("\ntoken  expires {told}"));
+    } else if expiry == TokenExpiry::Unknown && matches!(source, AuthSource::ServiceToken(_)) {
         text.push_str(
-            "\ntoken  expires within a year of its issue; Kelir does not tell a token when",
+            "\ntoken  expires within a year of its issue; this Kelir does not tell a token when",
         );
     }
     let credential = match &source {
@@ -866,12 +869,17 @@ async fn whoami(cli: &Cli) -> Result<u8> {
         AuthSource::Keychain(_) => json!({ "kind": "session", "from": "keychain" }),
     };
     say(cli, &text, || {
-        json!({ "schema": "kelir-studio/whoami@1", "env": target.env.name,
+        let mut said = json!({ "schema": "kelir-studio/whoami@1", "env": target.env.name,
                 "baseUrl": target.env.base_url.as_str(), "tenant": target.env.tenant,
                 "kelirVersion": target.version.version.to_string(), "username": username,
                 "permissions": permissions, "missing": missing,
                 "credential": credential,
-                "lacks": { "read": missing, "apply": apply, "publish": publish } })
+                "lacks": { "read": missing, "apply": apply, "publish": publish } });
+        // Absent where Kelir does not say: unknown, and not "never".
+        if let Some(at) = expiry.to_json() {
+            said["tokenExpiresAt"] = at;
+        }
+        said
     });
     Ok(0)
 }

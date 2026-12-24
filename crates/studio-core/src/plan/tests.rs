@@ -41,6 +41,7 @@ impl World {
                     id: ME.into(),
                     username: "andi".into(),
                     permissions: BTreeSet::new(),
+                    token_expires: TokenExpiry::Unknown,
                 },
                 owner: Owner {
                     id: ME.into(),
@@ -517,4 +518,102 @@ fn lists_precede_the_document_types_that_name_them() {
     let plan = w.plan();
     assert_eq!(plan.publish[0].r.kind, Kind::List);
     assert_eq!(plan.publish[1].after, vec![1]);
+}
+
+/// Kelir answers bindings by priority, and a file has its own order.
+#[test]
+fn bindings_in_another_order_than_kelirs_are_not_rebound() {
+    let file = |order: [(&str, i64); 2]| {
+        let mut d = dt("PR");
+        d["workflows"] = json!([
+            { "workflowKey": order[0].0, "priority": order[0].1 },
+            { "workflowKey": order[1].0, "priority": order[1].1 }
+        ]);
+        d
+    };
+    let world = |row: Value| {
+        let mut w = World::new(vec![(dt_ref(), file([("flow", 20), ("other", 10)]))])
+            .live(form_ref(), "f-7")
+            .live(DefRef::new(Kind::Workflow, "flow"), "w-1")
+            .live(DefRef::new(Kind::Workflow, "other"), "o-1");
+        // As Kelir answers: `other` first, for its priority.
+        w = w.row(dt_ref(), file([("other", 10), ("flow", 20)]), row);
+        w
+    };
+    let row = |other: &str, flow: &str| {
+        json!({ "formId": "f-7", "workflows": [
+            { "workflowDefinitionId": other, "priority": 10 },
+            { "workflowDefinitionId": flow, "priority": 20 } ] })
+    };
+    let plan = world(row("o-1", "w-1")).plan();
+    assert_eq!(verbs(&plan.publish), vec![]);
+    assert_eq!(plan.no_op, vec![dt_ref()]);
+
+    // And one that does pin an older revision is found where Kelir has it.
+    let plan = world(row("o-1", "w-0")).plan();
+    assert_eq!(
+        verbs(&plan.publish),
+        vec![(1, Verb::Rebind, "document-type/PR".into())]
+    );
+    assert_eq!(
+        plan.publish[0].detail,
+        "workflow flow → its latest live revision"
+    );
+}
+
+/// Kelir #1182: `tokenExpiresAt` is a time for an API token, `null` for a
+/// person, and absent before the Kelir that has it.
+#[test]
+fn a_token_is_warned_of_when_it_expires_soon_and_never_when_kelir_did_not_say() {
+    let now = DateTime::parse_from_rfc3339("2026-12-20T12:00:00Z")
+        .unwrap()
+        .to_utc();
+    let read = |me: Value| TokenExpiry::read(&me);
+    assert_eq!(read(json!({ "id": "u" })), TokenExpiry::Unknown);
+    assert_eq!(
+        read(json!({ "tokenExpiresAt": null })),
+        TokenExpiry::Session
+    );
+    // What is no time is not taken for "never".
+    for odd in [json!("soon"), json!(1798000000), json!(""), json!(false)] {
+        assert_eq!(read(json!({ "tokenExpiresAt": odd })), TokenExpiry::Unknown);
+    }
+    for quiet in [TokenExpiry::Unknown, TokenExpiry::Session] {
+        assert_eq!(quiet.warning("ci", now), None);
+        assert_eq!(quiet.told(now), None);
+    }
+    assert_eq!(TokenExpiry::Unknown.to_json(), None);
+    assert_eq!(TokenExpiry::Session.to_json(), Some(Value::Null));
+
+    let at = |text: &str| read(json!({ "tokenExpiresAt": text }));
+    // Another offset is the same moment.
+    assert_eq!(at("2027-01-03T19:00:00+07:00"), at("2027-01-03T12:00:00Z"));
+    assert_eq!(
+        at("2027-01-03T19:00:00+07:00").to_json(),
+        Some(json!("2027-01-03T12:00:00Z"))
+    );
+    assert_eq!(at("2027-01-03T12:00:01Z").warning("ci", now), None);
+    assert_eq!(at("2027-12-19T00:00:00Z").warning("ci", now), None);
+    assert_eq!(
+        at("2027-12-19T00:00:00Z").told(now).unwrap(),
+        "2027-12-19T00:00:00Z (in 363 days)"
+    );
+    for (expires, said) in [
+        ("2027-01-03T12:00:00Z", "2027-01-03T12:00:00Z (in 14 days)"),
+        ("2026-12-21T12:00:00Z", "2026-12-21T12:00:00Z (in 1 day)"),
+        ("2026-12-20T17:30:00Z", "2026-12-20T17:30:00Z (in 5 hours)"),
+        (
+            "2026-12-20T12:20:00Z",
+            "2026-12-20T12:20:00Z (in less than an hour)",
+        ),
+        (
+            "2026-12-20T11:00:00Z",
+            "2026-12-20T11:00:00Z (already past)",
+        ),
+    ] {
+        assert_eq!(
+            at(expires).warning("ci", now).unwrap(),
+            format!("the token of ci expires {said}; issue a new one before it is refused")
+        );
+    }
 }

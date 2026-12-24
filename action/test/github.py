@@ -2,7 +2,7 @@
 comments. It keeps them in memory and writes each request, without its token,
 as one line of JSON to the log.
 
-    python3 github.py <port file> <log file> <token it accepts>
+    python3 github.py <port file> <log file> <token it accepts> [<who it posts as>]
 """
 import json
 import re
@@ -10,6 +10,8 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 port_file, log_file, accepted = sys.argv[1:4]
+# Who the token posts as. As on GitHub, it may write anybody's comment.
+poster = sys.argv[4] if len(sys.argv) > 4 else "github-actions[bot]"
 comments = []
 
 
@@ -39,7 +41,12 @@ class Api(BaseHTTPRequestHandler):
             page = int(listing.group(1) or 1)
             return self.answer(200, comments[(page - 1) * 100 : page * 100])
         if listing and self.command == "POST":
-            comment = {"id": len(comments) + 1, "body": json.loads(body)["body"], "edits": 0}
+            comment = {
+                "id": len(comments) + 1,
+                "body": json.loads(body)["body"],
+                "edits": 0,
+                "user": {"login": poster},
+            }
             comments.append(comment)
             return self.answer(201, comment)
         if one and self.command == "PATCH":

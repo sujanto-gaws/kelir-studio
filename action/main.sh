@@ -99,24 +99,26 @@ github() {
 # FR-CI-003: one comment per environment and app folder, written again each
 # time. It is found by its first line.
 comment() {
-  local plan_md=$1 number marker body id page found
+  local plan_md=$1 number marker body id page found author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
   number=$(jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
   [[ "$number" =~ ^[0-9]+$ ]] || { echo "not a pull request: no comment"; return 0; }
   [ -n "${COMMENT_TOKEN:-}" ] || fail "comment needs github-token"
   marker="<!-- kelir-action plan env=$env_name dir=${dir//[^A-Za-z0-9._\/-]/_} -->"
   body=$(mktemp)
   { echo "$marker"; cat "$plan_md"; } | jq --raw-input --slurp '{ body: . }' > "$body"
-  # Every comment that begins with the marker, oldest first.
+  # Every comment of ours that begins with the marker, oldest first. Anybody
+  # can post a comment that begins as ours does, and this token could write
+  # it: its author could then change the plan reviewers read.
   local ids=""
   for page in 1 2 3 4 5 6 7 8 9 10; do
     found=$(github GET "/repos/$GITHUB_REPOSITORY/issues/$number/comments?per_page=100&page=$page") \
       || fail "cannot read the pull request's comments"
-    ids="$ids $(jq -r --arg marker "$marker" \
-      '.[] | select((.body // "") | startswith($marker + "\n")) | .id' <<<"$found" | tr -d '\r' | tr '\n' ' ')"
+    ids="$ids $(jq -r --arg marker "$marker" --arg author "$author" \
+      '.[] | select(.user.login == $author and ((.body // "") | startswith($marker + "\n"))) | .id' \
+      <<<"$found" | tr -d '\r' | tr '\n' ' ')"
     [ "$(jq length <<<"$found")" -eq 100 ] || break
   done
-  # The first of them this token may write is the one; anybody can post a
-  # comment that begins as ours does, and theirs cannot be written.
+  # The first of them this token may write is the one.
   for id in $ids; do
     [[ "$id" =~ ^[0-9]+$ ]] || continue
     if github PATCH "/repos/$GITHUB_REPOSITORY/issues/comments/$id" "$body" >/dev/null 2>&1; then

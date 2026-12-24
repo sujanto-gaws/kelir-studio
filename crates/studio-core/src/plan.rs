@@ -13,6 +13,7 @@ pub use checks::{grant, missing_to_apply, missing_to_publish, require_dry_run};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,12 +56,89 @@ pub struct PlanOptions {
     pub skip_grant_check: bool,
 }
 
+/// When the credential stops working, as `/auth/me`'s `tokenExpiresAt` tells
+/// it (Kelir #1182). Kelir 1.1.0 and before do not have the member.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TokenExpiry {
+    /// Kelir did not say, which is not "never": an API token always expires.
+    #[default]
+    Unknown,
+    /// `null`: a person is signed in, and a session is renewed as it is used.
+    Session,
+    /// An API token's own expiry.
+    At(DateTime<Utc>),
+}
+
+impl TokenExpiry {
+    /// A plan warns of an expiry this near.
+    pub const NEAR_DAYS: i64 = 14;
+
+    /// From what `GET /auth/me` answered. A value that is no time is unknown.
+    pub fn read(me: &Value) -> TokenExpiry {
+        match me.get("tokenExpiresAt") {
+            Some(Value::Null) => TokenExpiry::Session,
+            Some(Value::String(at)) => DateTime::parse_from_rfc3339(at)
+                .map_or(TokenExpiry::Unknown, |at| TokenExpiry::At(at.into())),
+            _ => TokenExpiry::Unknown,
+        }
+    }
+
+    /// What `whoami --json` holds: nothing where Kelir did not say.
+    pub fn to_json(&self) -> Option<Value> {
+        match self {
+            TokenExpiry::Unknown => None,
+            TokenExpiry::Session => Some(Value::Null),
+            TokenExpiry::At(at) => Some(json!(at.to_rfc3339_opts(SecondsFormat::Secs, true))),
+        }
+    }
+
+    /// `told`, by this machine's clock.
+    pub fn told_now(&self) -> Option<String> {
+        self.told(DateTime::<Utc>::from(std::time::SystemTime::now()))
+    }
+
+    /// `2027-01-03T00:00:00Z (in 13 days)`, for a token whose expiry is known.
+    pub fn told(&self, now: DateTime<Utc>) -> Option<String> {
+        let TokenExpiry::At(at) = *self else {
+            return None;
+        };
+        let left = at - now;
+        let when = match (left.num_days(), left.num_hours()) {
+            _ if left.num_seconds() <= 0 => "already past".to_string(),
+            (0, 0) => "in less than an hour".to_string(),
+            (0, 1) => "in 1 hour".to_string(),
+            (0, hours) => format!("in {hours} hours"),
+            (1, _) => "in 1 day".to_string(),
+            (days, _) => format!("in {days} days"),
+        };
+        Some(format!(
+            "{} ({when})",
+            at.to_rfc3339_opts(SecondsFormat::Secs, true)
+        ))
+    }
+
+    /// What a plan says of a token that expires within `NEAR_DAYS`, so that a
+    /// pipeline does not learn it on the day the token is refused.
+    pub fn warning(&self, username: &str, now: DateTime<Utc>) -> Option<String> {
+        let TokenExpiry::At(at) = *self else {
+            return None;
+        };
+        (at - now <= chrono::Duration::days(Self::NEAR_DAYS)).then(|| {
+            format!(
+                "the token of {username} expires {}; issue a new one before it is refused",
+                self.told(now).expect("a known expiry")
+            )
+        })
+    }
+}
+
 /// Who is signed in, from `GET /auth/me`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Me {
     pub id: String,
     pub username: String,
     pub permissions: BTreeSet<String>,
+    pub token_expires: TokenExpiry,
 }
 
 impl Me {
@@ -81,6 +159,7 @@ impl Me {
                 .flatten()
                 .filter_map(|p| p.as_str().map(str::to_string))
                 .collect(),
+            token_expires: TokenExpiry::read(&me),
         })
     }
 }
@@ -634,6 +713,10 @@ pub async fn make(
         build(&facts, opts)
     };
     plan.warnings.extend(found.warnings);
+    plan.warnings.extend(facts.me.token_expires.warning(
+        &facts.me.username,
+        DateTime::<Utc>::from(std::time::SystemTime::now()),
+    ));
     Ok(plan)
 }
 
@@ -1010,7 +1093,7 @@ fn in_place(
                 let status = text(body, "status").unwrap_or_else(|| "live".into());
                 Some(push(plan, Verb::Update, status, changes, after.clone()))
             } else {
-                let moved = rebinds(facts, &refs, row, seq_of);
+                let moved = rebinds(facts, &refs, (body, row), desired, seq_of);
                 (!moved.is_empty()).then(|| {
                     push(
                         plan,
@@ -1057,24 +1140,58 @@ fn in_place(
 
 /// The references of an unchanged document type whose revision moves: it pins
 /// one that is not the latest live, or will not be after this plan.
+///
+/// Kelir answers bindings by priority and the file has its own order, so the
+/// row's binding for the file's `i`th is found by what the two say, not by `i`.
+/// `body` is `row` as a file would hold it, binding for binding.
 fn rebinds(
     facts: &Facts,
     refs: &[(String, DefRef)],
-    row: &Value,
+    (body, row): (&Value, &Value),
+    desired: &Value,
     seq_of: &BTreeMap<DefRef, usize>,
 ) -> Vec<String> {
-    refs.iter()
+    let bindings = |v: &Value| -> Vec<Value> {
+        v.get("workflows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let theirs = bindings(body);
+    let mut taken = vec![false; theirs.len()];
+    let in_row: Vec<Option<usize>> = bindings(desired)
+        .iter()
+        .map(|b| {
+            let at = (0..theirs.len()).find(|j| !taken[*j] && theirs[*j] == *b)?;
+            taken[at] = true;
+            Some(at)
+        })
+        .collect();
+    let pinned_workflow = |pointer: &str| -> Option<&str> {
+        let i: usize = pointer
+            .strip_prefix("/workflows/")?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()?;
+        let at = (*in_row.get(i)?)?;
+        row.pointer(&format!("/workflows/{at}/workflowDefinitionId"))?
+            .as_str()
+    };
+    let mut moved: Vec<String> = refs
+        .iter()
         .filter(|(_, target)| target.kind.is_versioned())
         .filter(|(pointer, target)| {
             let pinned = match target.kind {
-                Kind::Form => row.get("formId"),
-                _ => row.pointer(&pointer.replace("workflowKey", "workflowDefinitionId")),
+                Kind::Form => row.get("formId").and_then(Value::as_str),
+                _ => pinned_workflow(pointer),
             };
-            seq_of.contains_key(target)
-                || pinned.and_then(Value::as_str) != facts.live.0.get(target).map(String::as_str)
+            seq_of.contains_key(target) || pinned != facts.live.0.get(target).map(String::as_str)
         })
         .map(|(_, target)| format!("{} {} → its latest live revision", target.kind, target.key))
-        .collect()
+        .collect();
+    moved.dedup();
+    moved
 }
 
 #[cfg(test)]

@@ -76,7 +76,14 @@ fn plain(text: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '@' => out.push_str("&#64;"),
+            // A character reference for `@` is read back as `@` before a
+            // mention is looked for, so the name is parted from it instead, by
+            // a space of no width. The same parts `www` from its dot, which
+            // would otherwise begin a link.
+            '@' => out.push_str("@&#8203;"),
+            '.' if out.len() >= 3 && out[out.len() - 3..].eq_ignore_ascii_case("www") => {
+                out.push_str("&#8203;.");
+            }
             '\\' | '`' | '*' | '_' | '[' | ']' | '(' | ')' | '#' | '|' | '~' | '!' | ':' => {
                 out.push('\\');
                 out.push(c);
@@ -420,7 +427,7 @@ mod tests {
     }
 
     /// What a file or a tenant may hold, which a comment must not act on.
-    const HOSTILE: &str = "x` @admin </details><img src=https://e.example/p> [a](https://e.example) | **b**\n# h ``` <!-- c -->";
+    const HOSTILE: &str = "x` @admin WWW.e.example </details><img src=https://e.example/p> [a](https://e.example) | **b**\n# h ``` <!-- c -->";
 
     #[test]
     fn nothing_from_a_file_or_the_tenant_is_read_as_markdown() {
@@ -462,8 +469,17 @@ mod tests {
             rest = &rest[start + 5 + end + 5..];
         }
         outside.push_str(rest);
+        // The marker is an HTML comment, which is not shown; it is checked
+        // below.
+        let shown: String = outside
+            .lines()
+            .filter(|l| !l.starts_with("<!-- kelir-plan "))
+            .collect::<Vec<_>>()
+            .join("\n");
         for live in [
             "@admin",
+            "&#64;",
+            "WWW.",
             "<img",
             "</details><img",
             "](https",
@@ -471,7 +487,7 @@ mod tests {
             "<!-- c",
             "x`",
         ] {
-            assert!(!outside.contains(live), "`{live}` is live in:\n{outside}");
+            assert!(!shown.contains(live), "`{live}` is live in:\n{shown}");
         }
         // Ours alone: one marker, one folded block, and no line that is a heading of theirs.
         assert_eq!(outside.matches("<!--").count(), 1, "{outside}");

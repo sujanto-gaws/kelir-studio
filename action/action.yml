@@ -47,6 +47,11 @@ inputs:
   github-token:
     description: What the comment is posted with. It needs pull-requests write.
     default: ${{ github.token }}
+  comment-author:
+    description: >-
+      The login github-token posts as. Only a comment of this author is taken
+      for the plan's and written again; set it with a github-token of your own.
+    default: github-actions[bot]
 
 outputs:
   exit-code:
@@ -121,6 +126,7 @@ runs:
         KELIR: ${{ steps.install.outputs.kelir }}
         PLAN_DIR: ${{ runner.temp }}/kelir-plan
         COMMENT_TOKEN: ${{ inputs.github-token }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
       run: '"$GITHUB_ACTION_PATH/main.sh" run'
 
     # A blocked plan fails the step above, and is not uploaded: there is

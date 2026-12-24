@@ -21,6 +21,7 @@ use crate::canonical;
 use crate::error::{KsError, Result};
 use crate::git;
 use crate::model::DefRef;
+use crate::numbers;
 use crate::workspace::{App, MANIFEST};
 
 /// What a package's file name ends with.
@@ -207,8 +208,25 @@ pub fn build(app: &App) -> Result<Package> {
         fs::read(app.root.join(path))
             .map_err(|e| refuse("KS-PKG-601", format!("cannot read {path}: {e}")).with_file(path))
     };
-    if read(MANIFEST)? != canonical::to_bytes(None, &Value::Object(manifest.clone())) {
+    let stored = read(MANIFEST)?;
+    if stored != canonical::to_bytes(None, &Value::Object(manifest.clone())) {
         return Err(not_canonical(MANIFEST));
+    }
+    // What `verify` would refuse is not built (PMS S5 and S6, §2.1).
+    if let Some((number, why)) = numbers::first_refused(&stored) {
+        return Err(refuse(
+            "KS-PKG-602",
+            format!("`{MANIFEST}` holds the number `{number}`: {why}"),
+        )
+        .with_file(MANIFEST));
+    }
+    if manifest.contains_key("assets") {
+        return Err(refuse(
+            "KS-PKG-602",
+            format!("`{MANIFEST}` has `assets`, which a package of definitions holds no file for (PMS S6)"),
+        )
+        .with_file(MANIFEST)
+        .with_hint("remove `assets`"));
     }
     let mut files = BTreeMap::new();
     for r in &definitions {
@@ -303,10 +321,14 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
     }
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut total = 0;
-    for index in 0..archive.len() {
+    for (index, walked) in names.iter().enumerate() {
         let entry = archive
             .by_index(index)
             .map_err(|e| not_a_package(e.to_string()))?;
+        // The library and `entry_names` read one directory.
+        if entry.name_raw() != *walked {
+            return Err(not_a_package("its directory can be read two ways".into()));
+        }
         // The name as its bytes are, with no decoding that could make two names one.
         let name = std::str::from_utf8(entry.name_raw())
             .map_err(|_| not_a_package("an entry's name is not UTF-8".into()))?
@@ -361,6 +383,34 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
         }
     };
 
+    // PMS S6 (§2.1, R-2): a manifest with no entrypoint has no code for an
+    // event to call, and no file for an asset.
+    if !manifest.contains_key("entrypoints") {
+        let refused = |member: &str, why: &str| {
+            refuse(
+                "KS-PKG-602",
+                format!("the package's manifest is refused: `{member}` {why} (PMS S6)"),
+            )
+            .with_file(MANIFEST)
+        };
+        if manifest.contains_key("assets") {
+            return Err(refused(
+                "assets",
+                "is not for a package of definitions, which holds no such file",
+            ));
+        }
+        match manifest.get("events") {
+            None => {}
+            Some(Value::Array(events)) if events.is_empty() => {}
+            Some(_) => {
+                return Err(refused(
+                    "events",
+                    "holds an entry, and a package of definitions has no handler",
+                ));
+            }
+        }
+    }
+
     // R-30: the manifest and the files it lists, and nothing else.
     let app = App::from_manifest(manifest.clone()).map_err(|e| {
         refuse(
@@ -369,7 +419,13 @@ pub fn verify(bytes: &[u8]) -> Result<Verified> {
         )
         .with_file(MANIFEST)
     })?;
-    let mut listed: Vec<String> = app.definitions()?.iter().map(DefRef::path).collect();
+    // A path is made of a key, and a package is unpacked by its paths: a key
+    // that is no file name (R-3) could name a file outside the package.
+    // `definitions` refuses one.
+    let definitions = app
+        .definitions()
+        .map_err(|e| not_a_package(e.message.clone()))?;
+    let mut listed: Vec<String> = definitions.iter().map(DefRef::path).collect();
     listed.push(MANIFEST.into());
     if let Some(missing) = listed.iter().find(|path| !files.contains_key(*path)) {
         return Err(not_a_package(format!(
@@ -423,15 +479,24 @@ fn entry_names(bytes: &[u8]) -> std::result::Result<Vec<&[u8]>, &'static str> {
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
             .ok_or(cut)
     };
-    // The end record is the last thing in the file, but for a comment.
-    let end = (0..=bytes.len().saturating_sub(22))
-        .rev()
-        .take(usize::from(u16::MAX) + 1)
-        .find(|at| bytes[*at..].starts_with(END))
-        .ok_or("it has no ZIP directory")?;
-    let (count, mut at) = (u16_at(end + 10)?, u32_at(end + 16)?);
-    if count == usize::from(u16::MAX) || at == u32::MAX as usize {
+    // The end record is the last thing in the file, with no comment after
+    // it, on one disk, and the directory ends where it begins. Readers differ
+    // in which end record they take when there is more than one candidate, so
+    // a package leaves them no choice.
+    let end = bytes
+        .len()
+        .checked_sub(22)
+        .filter(|at| bytes[*at..].starts_with(END))
+        .ok_or("it does not end with a ZIP directory's end record")?;
+    let (count, size, mut at) = (u16_at(end + 10)?, u32_at(end + 12)?, u32_at(end + 16)?);
+    if count == usize::from(u16::MAX) || at == u32::MAX as usize || size == u32::MAX as usize {
         return Err("it is a ZIP64 archive, which no package is");
+    }
+    if u16_at(end + 4)? != 0 || u16_at(end + 6)? != 0 || u16_at(end + 8)? != count {
+        return Err("it is one part of an archive in several");
+    }
+    if at.checked_add(size) != Some(end) {
+        return Err("its directory does not end where its end record begins");
     }
     let mut names = Vec::with_capacity(count);
     for _ in 0..count {
@@ -455,7 +520,8 @@ fn entry_names(bytes: &[u8]) -> std::result::Result<Vec<&[u8]>, &'static str> {
 }
 
 /// A stored manifest, refused where two readers could take it differently: a
-/// byte-order mark, or a member named twice in one object (KARF §7.1). The
+/// byte-order mark, a member named twice in one object, or a number that
+/// RFC 8785 does not write the same for every reader (PMS 1.1.0 §2.1). The
 /// checksum is of the manifest as parsed, so it must parse one way.
 fn strict_object(bytes: &[u8]) -> Result<Map<String, Value>> {
     let bad = |why: String| {
@@ -473,6 +539,10 @@ fn strict_object(bytes: &[u8]) -> Result<Map<String, Value>> {
         .deserialize(&mut de)
         .map_err(|e| bad(e.to_string()))?;
     de.end().map_err(|e| bad(e.to_string()))?;
+    // PMS S5 (§2.1, R-2): before RFC 8785 writes it, as a member named twice is.
+    if let Some((number, why)) = numbers::first_refused(bytes) {
+        return Err(bad(format!("the number `{number}`: {why}")));
+    }
     match value {
         Value::Object(members) => Ok(members),
         _ => Err(bad("it is not a JSON object".into())),
@@ -1022,6 +1092,46 @@ mod tests {
         let e = verify(&split).unwrap_err();
         assert_eq!(e.code, "KS-PKG-605");
         assert!(e.message.contains("another at its data"), "{}", e.message);
+
+        // A key that is a path out of the package, with the entry it names.
+        for key in ["../../outside", "a/b", "..", "nul"] {
+            let mut manifest = verified.manifest.clone();
+            manifest["definitions"]["menus"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(key));
+            let mut out = definitions.clone();
+            out.insert(format!("menus/{key}.json"), b"{}".to_vec());
+            let e = verify(&packed(&manifest, &out)).unwrap_err();
+            assert_eq!(e.code, "KS-PKG-602", "{key}");
+            assert!(
+                e.message.contains("cannot be a file's name"),
+                "{}",
+                e.message
+            );
+        }
+
+        // Anything after the end record gives a reader a second place to look
+        // for one: a comment, declared or not.
+        let mut trailed = built.bytes.clone();
+        trailed.push(b'x');
+        let e = verify(&trailed).unwrap_err();
+        assert_eq!(e.code, "KS-PKG-605");
+        let mut commented = built.bytes.clone();
+        let end = commented.len() - 22;
+        commented[end + 20] = 1;
+        commented.push(b'x');
+        assert!(
+            ZipArchive::new(Cursor::new(&commented[..])).is_ok(),
+            "a ZIP other readers take"
+        );
+        let e = verify(&commented).unwrap_err();
+        assert_eq!(e.code, "KS-PKG-605");
+        assert!(e.message.contains("end record"), "{}", e.message);
+        // A directory that is not the one the end record closes.
+        let mut moved = built.bytes.clone();
+        moved[end + 12] ^= 1;
+        assert_eq!(code(verify(&moved)), "KS-PKG-605");
     }
 
     fn replace(bytes: &mut [u8], from: &[u8], to: &[u8]) -> Vec<u8> {
@@ -1076,6 +1186,55 @@ mod tests {
             )),
             "KS-PKG-602"
         );
+    }
+
+    /// PMS 1.1.0 §2.1, R-2: S5's numbers, and S6's `assets` and `events`.
+    #[test]
+    fn a_manifest_pms_refuses_is_neither_verified_nor_built() {
+        let (dir, app) = app();
+        let verified = verify(&build(&app).unwrap().bytes).unwrap();
+        let good = String::from_utf8(verified.files[MANIFEST].clone()).unwrap();
+        // Each with the checksum its content has, so only the rule refuses it.
+        let with = |change: &str| {
+            let text = good.replacen("{\n", &format!("{{\n  {change},\n"), 1);
+            let mut manifest: Map<String, Value> = serde_json::from_str(&text).unwrap();
+            let mut files = verified.files.clone();
+            files.remove(MANIFEST);
+            let (_, sum) = checksum(&manifest, &files);
+            manifest.insert("checksum".into(), Value::String(sum.clone()));
+            let stated = verified.checksum.as_str();
+            files.insert(MANIFEST.into(), text.replace(stated, &sum).into_bytes());
+            verify(&zip(&files).unwrap())
+        };
+        assert!(with("\"description\": \"x\"").is_ok());
+        assert!(with("\"events\": []").is_ok());
+        for (change, told) in [
+            ("\"assets\": {}", "`assets`"),
+            ("\"assets\": { \"icon\": \"icon.svg\" }", "`assets`"),
+            (
+                "\"events\": [{ \"event\": \"x\", \"handler\": \"y\" }]",
+                "`events`",
+            ),
+            ("\"events\": {}", "`events`"),
+            ("\"x\": -0", "`-0`"),
+            ("\"x\": [9007199254740992]", "`9007199254740992`"),
+            ("\"x\": { \"default\": 1.00000000000000000001 }", "`1.0000"),
+            ("\"x\": 1e-400", "`1e-400`"),
+        ] {
+            let e = with(change).unwrap_err();
+            assert_eq!(e.code, "KS-PKG-602", "{change}: {}", e.message);
+            assert!(e.message.contains(told), "{change}: {}", e.message);
+        }
+
+        // And `kelir package` does not build what `kelir verify` would refuse.
+        let path = dir.path().join(MANIFEST);
+        let text = fs::read_to_string(&path).unwrap();
+        let mut manifest: Value = serde_json::from_str(&text).unwrap();
+        manifest["assets"] = json!({ "icon": "icon.svg" });
+        fs::write(&path, canonical::to_bytes(None, &manifest)).unwrap();
+        let e = build(&App::open(dir.path()).unwrap()).unwrap_err();
+        assert_eq!(e.code, "KS-PKG-602");
+        assert!(e.message.contains("`assets`"), "{}", e.message);
     }
 
     #[test]

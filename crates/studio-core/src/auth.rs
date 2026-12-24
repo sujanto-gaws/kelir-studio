@@ -331,7 +331,17 @@ impl Sessions {
             username: tokens.username.clone(),
             obtained_at: now(),
         };
-        self.blocking_store(move |store| store.save(&account, &rotated))?;
+        let save_account = account.clone();
+        if let Err(e) = self.blocking_store(move |store| store.save(&save_account, &rotated)) {
+            // Kelir has rotated the token, and the one still stored is spent:
+            // sent again it is a replay, which ends every session of the user.
+            // So it goes, and the next run asks for a login instead.
+            let _ = self.blocking_store(move |store| store.delete(&account));
+            return Err(e.with_env(&env.name).with_hint(format!(
+                "the new session could not be stored, and the old one is removed; run `kelir login --env {}`",
+                env.name
+            )));
+        }
         client.set_bearer(tokens.access);
         Ok(tokens.username)
     }

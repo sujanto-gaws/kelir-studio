@@ -1,0 +1,126 @@
+name: Released action
+
+# The action at a released tag, installing a released `kelir`, on a real pull
+# request: what the other workflows cannot show, because they run the action's
+# scripts from the commit under test and a stand-in for GitHub's comments.
+#
+# One job does what action/examples/ spread over three workflows: validate,
+# plan with a comment, plan to an artefact, and apply that plan. "Staging" is a
+# throwaway Kelir started by the job, so no secret is used. The plan is posted
+# to the pull request that runs this, which is why it runs only for a pull
+# request that changes it.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/released-action.yml
+      - scripts/released-action.sh
+      - scripts/lib/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: released-action-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  released-action:
+    name: Released action (Kelir pinned)
+    # The comment needs a token that writes, which a fork's pull request has not.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: write # the plan's comment
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: A Kelir, two tokens and the app
+        run: scripts/released-action.sh start
+
+      # pull-request.yml, job validate.
+      - name: Validate
+        uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: validate
+          cli-version: 0.1.0
+          working-directory: demo-app
+
+      # staging.yml, on the first push to main.
+      - name: Staging is given the app
+        uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: apply
+          env: staging
+          publish: true
+          cli-version: 0.1.0
+          working-directory: demo-app
+        env:
+          KELIR_TOKEN_STAGING: ${{ env.KELIR_WRITER }}
+
+      - name: A commit, as a pull request has
+        run: |
+          scripts/released-action.sh check-applied 0
+          scripts/released-action.sh change 1
+          scripts/released-action.sh check-applied 10
+        env:
+          KELIR_TOKEN_STAGING: ${{ env.KELIR_READER }}
+
+      # pull-request.yml, job plan.
+      - name: Plan, and comment
+        uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: plan
+          env: staging
+          cli-version: 0.1.0
+          working-directory: demo-app
+          skip-grant-check: true
+        env:
+          KELIR_TOKEN_STAGING: ${{ env.KELIR_READER }}
+
+      - name: A second commit
+        run: scripts/released-action.sh change 2
+
+      # production.yml, job plan: the plan is kept to be applied.
+      - name: Plan again, and keep the plan
+        id: plan
+        uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: plan
+          env: staging
+          cli-version: 0.1.0
+          working-directory: demo-app
+          skip-grant-check: true
+          plan-artifact: plan-staging
+        env:
+          KELIR_TOKEN_STAGING: ${{ env.KELIR_READER }}
+
+      - name: The comment is one, rewritten, and inert
+        run: |
+          [ "$HAS_CHANGES" = true ] || { echo "::error::the plan has no changes"; exit 1; }
+          scripts/released-action.sh check-comment
+        env:
+          HAS_CHANGES: ${{ steps.plan.outputs.has-changes }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+
+      # production.yml, job apply.
+      - name: Apply that plan
+        uses: sujanto-gaws/kelir-studio/action@v0.1.0
+        with:
+          mode: apply
+          env: staging
+          publish: true
+          cli-version: 0.1.0
+          working-directory: demo-app
+          plan-artifact: plan-staging
+        env:
+          KELIR_TOKEN_STAGING: ${{ env.KELIR_WRITER }}
+
+      - name: Staging holds what was planned
+        run: scripts/released-action.sh check-applied 0
+        env:
+          KELIR_TOKEN_STAGING: ${{ env.KELIR_READER }}

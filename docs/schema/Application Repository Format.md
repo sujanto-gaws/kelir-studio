@@ -266,7 +266,7 @@ The file follows Kelir's document-type API body, not the DTDS aggregate (Archite
 | `filters` | array | `filters` | REQUIRED. Each `{filterKey, label, filterType, optionsJson?, isDefault}`; `filterType` ∈ `TEXT`, `ENUM`, `LOOKUP`, `DATE_RANGE`, `NUMBER_RANGE`, `BOOLEAN` |
 
 - **R-24** `entityId` is not a KARF property (as R-17).
-- **R-25** `validate` warns (`KS-VAL-140`) on a column key that is neither a document summary field Kelir's renderer accepts nor `form_data.<key>` naming a data key of a form bound to this list, and on a filter key outside `search`, `status`, `priority`, `entityType`, `entityId`. Kelir itself checks these only at render time.
+- **R-25** `validate` warns (`KS-VAL-140`) on a column key that is neither a document summary field Kelir's renderer accepts nor `form_data.<key>` naming a data key of a form bound to this list, and on a filter key outside `search`, `status`, `priority`, `entityType`, `entityId`. Kelir itself checks these only at render time. *(2026-12-31, as built: the document fields are Kelir's `SummaryField`, in either spelling, `documentNumber` or `document_number`. A data key is the first part of the path after `form_data.`, and it is judged only where a document type of the workspace names the list and each form so bound is in the workspace.)*
 
 ### 5.5 Menu — `menus/<menuKey>.json`
 

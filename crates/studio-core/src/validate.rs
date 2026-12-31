@@ -171,8 +171,142 @@ fn validate_with(root: &Path, unsaved: Option<(&DefRef, Map<String, Value>)>) ->
         check_definition(l, &known, &mut report);
     }
     check_menu_tree(&menus, &mut report);
+    check_list_columns(&loaded, &mut report);
     sort(&mut report);
     report
+}
+
+/// The document fields Kelir's list renderer serves, in both spellings it
+/// takes (Kelir's `rad::domain::render::SummaryField`).
+const SUMMARY_FIELDS: [(&str, &str); 13] = [
+    ("id", "id"),
+    ("documentRef", "document_ref"),
+    ("documentNumber", "document_number"),
+    ("documentTypeId", "document_type_id"),
+    ("documentTypeCode", "document_type_code"),
+    ("title", "title"),
+    ("status", "status"),
+    ("priority", "priority"),
+    ("entityType", "entity_type"),
+    ("entityId", "entity_id"),
+    ("submittedAt", "submitted_at"),
+    ("createdAt", "created_at"),
+    ("updatedAt", "updated_at"),
+];
+
+/// The prefix of a column that reads the document's form data.
+const FORM_DATA: &str = "form_data.";
+
+/// KARF R-25, for columns: a column key is a document field, or `form_data.`
+/// and a data key of a form bound to the list. Kelir refuses the others when
+/// the list is opened, so here they are warnings.
+///
+/// A list is bound to the forms of the document types that name it. Where one
+/// of those forms is not in the workspace (an external), its keys are not
+/// known, and where no document type names the list there is no form to read:
+/// in both cases the data key is not judged.
+fn check_list_columns(loaded: &[Loaded], report: &mut Report) {
+    let forms: BTreeMap<&str, BTreeSet<&str>> = loaded
+        .iter()
+        .filter(|l| l.r.kind == Kind::Form)
+        .map(|l| {
+            let mut keys = BTreeSet::new();
+            if let Some(def) = l.body.get("definition") {
+                data_keys(def.get("components"), &mut keys);
+            }
+            (l.r.key.as_str(), keys)
+        })
+        .collect();
+    // listKey -> the forms bound to it, `None` for one that is not here.
+    let mut bound: BTreeMap<&str, Vec<Option<&str>>> = BTreeMap::new();
+    for l in loaded.iter().filter(|l| l.r.kind == Kind::DocumentType) {
+        let (Some(list), Some(form)) = (
+            l.body.get("listKey").and_then(Value::as_str),
+            l.body.get("formKey").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        bound
+            .entry(list)
+            .or_default()
+            .push(forms.contains_key(form).then_some(form));
+    }
+    for l in loaded.iter().filter(|l| l.r.kind == Kind::List) {
+        let columns = l.body.get("columns").and_then(Value::as_array);
+        for (i, column) in columns.into_iter().flatten().enumerate() {
+            let Some(key) = column.get("columnKey").and_then(Value::as_str) else {
+                continue;
+            };
+            let at = format!("/columns/{i}/columnKey");
+            let key = key.trim();
+            let Some(path) = key.strip_prefix(FORM_DATA) else {
+                if !SUMMARY_FIELDS.iter().any(|(a, b)| *a == key || *b == key) {
+                    let fields: Vec<&str> = SUMMARY_FIELDS.iter().map(|f| f.0).collect();
+                    report.warn(
+                        "KS-VAL-140",
+                        &l.path,
+                        &at,
+                        format!(
+                            "Kelir's renderer has no column `{key}`; it accepts {} and `form_data.<key>` (KARF R-25)",
+                            fields.join(", ")
+                        ),
+                    );
+                }
+                continue;
+            };
+            let data_key = path.split('.').next().unwrap_or_default();
+            if data_key.is_empty() {
+                report.warn(
+                    "KS-VAL-140",
+                    &l.path,
+                    &at,
+                    "`form_data.` names no field; a data key of the form follows it (KARF R-25)"
+                        .into(),
+                );
+                continue;
+            }
+            let Some(bound) = bound.get(l.r.key.as_str()) else {
+                continue;
+            };
+            let Some(bound) = bound.iter().copied().collect::<Option<Vec<&str>>>() else {
+                continue;
+            };
+            if !bound.iter().any(|form| forms[form].contains(data_key)) {
+                report.warn(
+                    "KS-VAL-140",
+                    &l.path,
+                    &at,
+                    format!(
+                        "`{data_key}` is not a data key of {}, bound to this list by its document type (KARF R-25)",
+                        bound
+                            .iter()
+                            .map(|f| format!("form `{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(" or ")
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// The keys a form's data is stored under: its `data` components, through
+/// every layout container, and not the row template of a repeater, whose keys
+/// are of a row.
+fn data_keys<'a>(components: Option<&'a Value>, out: &mut BTreeSet<&'a str>) {
+    for component in components.and_then(Value::as_array).into_iter().flatten() {
+        data_keys_of(component, out);
+    }
+}
+
+fn data_keys_of<'a>(component: &'a Value, out: &mut BTreeSet<&'a str>) {
+    use kelir_schema::rad::domain::jfss;
+    if let Some(key) = jfss::data_key(component) {
+        out.insert(key);
+    }
+    for child in jfss::container_children(component) {
+        data_keys_of(child, out);
+    }
 }
 
 /// Step 4: by file, then pointer.
@@ -1940,6 +2074,87 @@ mod tests {
         let report = validate(f.root());
         assert!(report.ok(false), "warnings pass without --strict");
         assert!(!report.ok(true), "and fail with it");
+    }
+
+    #[test]
+    fn r25_a_column_is_a_document_field_or_a_data_key_of_a_bound_form() {
+        let f = Fixture::new();
+        f.edit(Kind::Form, "pr_form", |v| {
+            v["definition"]["components"] = json!([
+                { "id": "f1", "role": "data", "type": "number", "key": "amount",
+                  "label": "Amount", "validation": { "type": "number" } },
+                { "id": "c1", "role": "layout", "type": "columns", "columns": [ { "components": [
+                    { "id": "f2", "role": "data", "type": "textfield", "key": "costCentre",
+                      "label": "Cost centre", "validation": { "type": "string" } } ] } ] },
+                { "id": "g1", "role": "data", "type": "datagrid", "key": "lines", "label": "Lines",
+                  "validation": { "type": "array" }, "components": [
+                    { "id": "f3", "role": "data", "type": "textfield", "key": "item",
+                      "label": "Item", "validation": { "type": "string" } } ] }
+            ]);
+        });
+        let column = |key: &str| json!({ "columnKey": key, "label": key, "isSortable": false });
+        f.edit(Kind::List, "my_prs", |v| {
+            v["columns"] = json!([
+                column("documentNumber"),
+                column("submitted_at"),
+                column("form_data.amount"),
+                column("form_data.costCentre"),
+                column("form_data.lines.item"),
+                column("amount"),
+                column("form_data.item"),
+                column("form_data."),
+                column("form_data.nope")
+            ]);
+        });
+        let list = "lists/my_prs.json";
+        let got: Vec<_> = f.codes().into_iter().filter(|v| v.1 == list).collect();
+        assert_eq!(
+            got,
+            [5, 6, 7, 8].map(|i| c("KS-VAL-140", list, &format!("/columns/{i}/columnKey"))),
+        );
+        let report = validate(f.root());
+        let said = |i: usize| {
+            let at = format!("/columns/{i}/columnKey");
+            report
+                .violations
+                .iter()
+                .find(|v| v.pointer == at)
+                .unwrap()
+                .message
+                .clone()
+        };
+        assert!(said(5).contains("no column `amount`"), "{}", said(5));
+        assert!(
+            said(6).contains("`item` is not a data key of form `pr_form`"),
+            "{}",
+            said(6)
+        );
+        assert!(report.ok(false) && !report.ok(true), "a warning");
+    }
+
+    #[test]
+    fn r25_a_data_key_is_not_judged_without_every_bound_form() {
+        let column = json!([{ "columnKey": "form_data.nope", "label": "x", "isSortable": false }]);
+        // No document type names the list.
+        let f = Fixture::new();
+        f.edit(Kind::List, "my_prs", |v| v["columns"] = column.clone());
+        f.edit(Kind::DocumentType, "PR", |v| {
+            v.as_object_mut().unwrap().remove("listKey");
+        });
+        assert!(
+            !f.codes().iter().any(|v| v.0 == "KS-VAL-140"),
+            "{:?}",
+            f.codes()
+        );
+        // The bound form is another app's.
+        let f = Fixture::new();
+        f.edit(Kind::List, "my_prs", |v| v["columns"] = column.clone());
+        f.edit(Kind::DocumentType, "PR", |v| v["formKey"] = json!("theirs"));
+        assert!(
+            !f.codes().iter().any(|v| v.0 == "KS-VAL-140"),
+            "{:?}",
+            f.codes()
+        );
     }
 
     #[test]

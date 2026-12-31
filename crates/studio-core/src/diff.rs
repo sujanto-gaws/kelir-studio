@@ -11,6 +11,12 @@ use similar::TextDiff;
 /// field is one `add`, not a cascade of `replace`s.
 const IDENTITIES: [&str; 5] = ["key", "code", "columnKey", "filterKey", "workflowKey"];
 
+/// What matches the elements of an array when not every one carries one of
+/// [`IDENTITIES`]. A form's layout and display components have no `key`, and
+/// JFSS §4.1 gives every component an `id` no other has, so a field put
+/// between them is still one `add`.
+const INSTANCE: &str = "id";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub op: Op,
@@ -104,7 +110,7 @@ fn walk_by_identity(
         if !ib.contains(id) {
             let len = path.len();
             push_token(path, &i.to_string());
-            out.push(change(Op::Remove, path, format!("`{id}` removed")));
+            out.push(change(Op::Remove, path, removed(&a[i])));
             path.truncate(len);
         }
     }
@@ -113,7 +119,7 @@ fn walk_by_identity(
         push_token(path, &j.to_string());
         match ia.iter().position(|x| x == id) {
             Some(i) => walk(&a[i], &b[j], path, out),
-            None => out.push(change(Op::Add, path, format!("`{id}` added"))),
+            None => out.push(change(Op::Add, path, added(&b[j]))),
         }
         path.truncate(len);
     }
@@ -125,15 +131,20 @@ fn walk_by_identity(
 }
 
 /// Each element's identity, when every element is an object with a unique one
-/// under the same identity field.
+/// under the same identity field, or else under [`INSTANCE`].
 fn identities(items: &[Value]) -> Option<Vec<String>> {
     let first = items.first()?;
-    let field = IDENTITIES
+    IDENTITIES
         .iter()
-        .find(|f| first.get(**f).is_some_and(Value::is_string))?;
+        .filter(|f| first.get(**f).is_some_and(Value::is_string))
+        .chain([&INSTANCE])
+        .find_map(|field| identities_by(items, field))
+}
+
+fn identities_by(items: &[Value], field: &str) -> Option<Vec<String>> {
     let ids: Vec<String> = items
         .iter()
-        .map(|v| v.get(*field).and_then(Value::as_str).map(str::to_string))
+        .map(|v| v.get(field).and_then(Value::as_str).map(str::to_string))
         .collect::<Option<_>>()?;
     let mut sorted = ids.clone();
     sorted.sort();
@@ -156,6 +167,7 @@ fn change(op: Op, path: &str, summary: String) -> Change {
 fn identity_of(v: &Value) -> Option<&str> {
     IDENTITIES
         .iter()
+        .chain([&INSTANCE])
         .find_map(|f| v.get(*f).and_then(Value::as_str))
 }
 
@@ -246,6 +258,45 @@ mod tests {
                 ('~', "/components/2/label", "\"B\" → \"Bee\""),
             ]
         );
+    }
+
+    #[test]
+    fn components_without_a_key_among_them_match_by_id() {
+        let field = |id: &str, key: &str| json!({ "id": id, "role": "data", "key": key });
+        let from = json!({ "components": [
+            field("f1", "name"),
+            { "id": "c1", "role": "layout", "columns": [ { "components": [ field("f2", "from") ] } ] },
+            { "id": "a1", "role": "display", "content": "Note" },
+            field("f3", "days")
+        ] });
+        let to = json!({ "components": [
+            field("f1", "name"),
+            field("f9", "phone"),
+            { "id": "c1", "role": "layout", "columns": [ { "components": [ field("f2", "from"), field("f8", "to") ] } ] },
+            { "id": "s1", "role": "display", "content": "Rule" },
+            field("f3", "daysOff")
+        ] });
+        assert_eq!(
+            ops(&structural(&from, &to)),
+            vec![
+                ('-', "/components/2", "`a1` removed"),
+                ('+', "/components/1", "`phone` added"),
+                ('+', "/components/2/columns/0/components/1", "`to` added"),
+                ('+', "/components/3", "`s1` added"),
+                ('~', "/components/4/key", "\"days\" → \"daysOff\""),
+            ]
+        );
+    }
+
+    #[test]
+    fn elements_with_no_identity_of_any_kind_match_by_position() {
+        let from = json!([ { "key": "a" }, { "label": "x" } ]);
+        let to = json!([ { "label": "y" }, { "key": "a" } ]);
+        assert_eq!(structural(&from, &to).len(), 4);
+        // Two with one `id` are not told apart by it.
+        let from = json!([ { "id": "a", "n": 1 }, { "id": "a", "n": 2 } ]);
+        let to = json!([ { "id": "a", "n": 2 }, { "id": "a", "n": 1 } ]);
+        assert_eq!(structural(&from, &to).len(), 2);
     }
 
     #[test]

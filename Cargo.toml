@@ -3,7 +3,7 @@ members = ["crates/kelir-cli", "crates/kelir-stub", "crates/studio-core", "crate
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # The toolchain Phase 0 was verified on.
 rust-version = "1.92"
